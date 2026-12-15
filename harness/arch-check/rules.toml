@@ -51,7 +51,7 @@ domain = ["testkit"]
 application = ["testkit"]
 src-tauri = ["testkit", "testkit-ports", "trade-fakes"]
 order-execution = ["testkit", "testkit-ports"]
-stock-collect = ["broker-toss", "domain", "testkit"]
+stock-collect = ["broker-toss", "domain", "testkit", "toss-smoke"]
 xtask = []
 
 [[restricted]]

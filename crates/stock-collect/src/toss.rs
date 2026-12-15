@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -20,14 +20,14 @@ use crate::cli::TossOptions;
 use crate::env::{CollectEnvVar, EnvSource};
 use crate::exit::CollectExit;
 use crate::notion::{CollectPlatform, WallClock};
-use crate::secret_store::EnvSecretStore;
+use crate::secret_store::{EnvSecretStore, SecretPresence};
 use crate::toss_lock::acquire;
 use crate::toss_records::{
-    AccountFacts, HeldInstrument, Occurrences, OutFile, accepted, account_record, calendar_records,
-    current_record, held, holding_line, instrument_record, kst, kst_date, kst_instant,
-    price_record, snapshot_record, trade_record,
+    Acceptance, AccountFacts, HeldInstrument, Occurrences, OutFile, TradeRow, accepted,
+    account_record, calendar_records, current_record, held, holding_line, instrument_record, kst,
+    kst_date, kst_instant, price_record, snapshot_record, trade_record,
 };
-use crate::toss_store::{Completeness, Counts, Store, prepare_dir};
+use crate::toss_store::{Completeness, Counts, LabelBook, LabelFailure, Store, prepare_dir};
 use crate::toss_support::{
     CollectAuthority, CollectIssuer, LiveClock, QuietRenewal, collect_instrument_id, market_word,
 };
@@ -59,7 +59,7 @@ pub fn default_out_dir(home: &Path) -> PathBuf {
         .join("toss")
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Failure {
     Denied,
     Limited,
@@ -71,6 +71,8 @@ pub enum Failure {
     Rejected,
     Upstream,
     Unavailable,
+    NoAccount,
+    LabelsLost,
 }
 
 impl fmt::Display for Failure {
@@ -86,7 +88,18 @@ impl fmt::Display for Failure {
             Self::Rejected => "레코드 거부",
             Self::Upstream => "선행 소스 실패",
             Self::Unavailable => "조회 불가",
+            Self::NoAccount => "계좌 없음",
+            Self::LabelsLost => "계좌 이름표 분실",
         })
+    }
+}
+
+impl From<LabelFailure> for Failure {
+    fn from(failure: LabelFailure) -> Self {
+        match failure {
+            LabelFailure::Lost => Self::LabelsLost,
+            LabelFailure::Storage => Self::Storage,
+        }
     }
 }
 
@@ -158,7 +171,7 @@ struct Outcome {
     source: Source,
     files: BTreeMap<OutFile, Vec<Value>>,
     skipped: usize,
-    failure: Option<Failure>,
+    failures: BTreeSet<Failure>,
 }
 
 impl Outcome {
@@ -167,26 +180,38 @@ impl Outcome {
             source,
             files: BTreeMap::new(),
             skipped: 0,
-            failure: None,
+            failures: BTreeSet::new(),
         }
     }
 
     fn fail(&mut self, failure: Failure) {
-        if self.failure.is_none() {
-            self.failure = Some(failure);
-        }
+        let _fresh = self.failures.insert(failure);
     }
 
     fn skip(&mut self) {
         self.skipped = self.skipped.saturating_add(1);
     }
 
-    fn keep(&mut self, file: OutFile, record: Option<Value>) {
-        if let Some(value) = record.filter(|value| accepted(file, value)) {
-            self.files.entry(file).or_default().push(value);
-        } else {
-            self.skip();
-            self.fail(Failure::Rejected);
+    fn offer(&mut self, file: OutFile, record: Option<Value>) {
+        match record {
+            Some(value) => {
+                let _kept = self.keep(file, Some(value));
+            }
+            None => self.skip(),
+        }
+    }
+
+    fn keep(&mut self, file: OutFile, record: Option<Value>) -> Acceptance {
+        match record.map(|value| (accepted(file, &value), value)) {
+            Some((Acceptance::Accepted, value)) => {
+                self.files.entry(file).or_default().push(value);
+                Acceptance::Accepted
+            }
+            Some((Acceptance::Refused, _)) | None => {
+                self.skip();
+                self.fail(Failure::Rejected);
+                Acceptance::Refused
+            }
         }
     }
 }
@@ -214,7 +239,7 @@ fn days(count: u64) -> Option<TimeSpan> {
     .ok()
 }
 
-async fn accounts(reader: &Reader) -> Result<Vec<Labelled>, Failure> {
+async fn accounts(reader: &Reader, book: &mut LabelBook) -> Result<Vec<Labelled>, Failure> {
     let rows = reader.accounts().await.map_err(Failure::from)?;
     let mut ids: Vec<AccountId> = rows
         .rows()
@@ -222,21 +247,30 @@ async fn accounts(reader: &Reader) -> Result<Vec<Labelled>, Failure> {
         .filter(|row| *row.kind() == BrokerAccountKind::Brokerage)
         .map(|row| row.account().clone())
         .collect();
+    if ids.is_empty() {
+        return Err(Failure::NoAccount);
+    }
     ids.sort_by_key(AccountId::as_i64);
+    let seqs: Vec<i64> = ids.iter().map(AccountId::as_i64).collect();
+    let labels = book.labels(&seqs)?;
     Ok(ids
         .into_iter()
-        .enumerate()
-        .map(|(index, id)| Labelled {
-            label: format!("계좌 {}", index.saturating_add(1)),
-            id,
-        })
+        .zip(labels)
+        .map(|(id, label)| Labelled { label, id })
         .collect())
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Coverage {
+    Full,
+    Missing,
 }
 
 struct HoldingsPass {
     holdings: Outcome,
     account: Outcome,
     instruments: BTreeMap<(&'static str, String), HeldInstrument>,
+    coverage: Coverage,
 }
 
 impl HoldingsPass {
@@ -245,17 +279,35 @@ impl HoldingsPass {
         let snapshot = line
             .clone()
             .map(|value| snapshot_record(&moment.date, label, &value));
-        let valid = snapshot
-            .as_ref()
-            .is_some_and(|value| accepted(OutFile::HoldingSnapshot, value));
-        self.holdings.keep(OutFile::HoldingSnapshot, snapshot);
-        let kept = line.filter(|_value| valid)?;
-        if let Some(instrument) = held(holding) {
-            let _previous = self
-                .instruments
-                .insert((instrument.market, instrument.symbol.clone()), instrument);
-        }
+        let kept = match self.holdings.keep(OutFile::HoldingSnapshot, snapshot) {
+            Acceptance::Accepted => line?,
+            Acceptance::Refused => return None,
+        };
+        let instrument = held(holding)?;
+        let _previous = self
+            .instruments
+            .insert((instrument.market, instrument.symbol.clone()), instrument);
         Some(kept)
+    }
+
+    fn take_all(
+        &mut self,
+        holdings: &[Holding],
+        label: &str,
+        moment: &Moment,
+    ) -> Option<Vec<Value>> {
+        let mut lines = Vec::new();
+        let mut coverage = Coverage::Full;
+        for holding in holdings {
+            match self.take(holding, label, moment) {
+                Some(line) => lines.push(line),
+                None => coverage = Coverage::Missing,
+            }
+        }
+        match coverage {
+            Coverage::Full => Some(lines),
+            Coverage::Missing => None,
+        }
     }
 }
 
@@ -266,19 +318,22 @@ const fn cash_word(currency: Currency) -> &'static str {
     }
 }
 
-async fn cash(reader: &Reader, id: &AccountId, facts: &mut AccountFacts) -> Option<Failure> {
-    let mut failure = None;
+async fn cash(reader: &Reader, id: &AccountId, facts: &mut AccountFacts) -> BTreeSet<Failure> {
+    let mut failures = BTreeSet::new();
     for currency in [Currency::Krw, Currency::Usd] {
-        match reader.buying_power(id, currency).await {
-            Ok(power) => {
-                if let Ok(amount) = power.money() {
+        let failure = match reader.buying_power(id, currency).await {
+            Ok(power) => match power.money() {
+                Ok(amount) => {
                     let _previous = facts.cash.insert(cash_word(currency), amount);
+                    continue;
                 }
-            }
-            Err(error) => failure = failure.or_else(|| Some(Failure::from(error))),
-        }
+                Err(_) => Failure::Shape,
+            },
+            Err(error) => Failure::from(error),
+        };
+        let _fresh = failures.insert(failure);
     }
-    failure
+    failures
 }
 
 async fn holdings(reader: &Reader, list: &[Labelled], moment: &Moment) -> HoldingsPass {
@@ -286,34 +341,44 @@ async fn holdings(reader: &Reader, list: &[Labelled], moment: &Moment) -> Holdin
         holdings: Outcome::new(Source::Holdings),
         account: Outcome::new(Source::Account),
         instruments: BTreeMap::new(),
+        coverage: Coverage::Full,
     };
     for entry in list {
         let mut facts = AccountFacts::default();
+        let mut received = Coverage::Full;
         match reader.holdings(&entry.id).await {
             Ok(observation) => {
                 facts.reported = Some(*observation.reported());
-                let lines: Vec<Value> = observation
-                    .holdings()
-                    .iter()
-                    .filter_map(|holding| pass.take(holding, &entry.label, moment))
-                    .collect();
-                pass.holdings.keep(
-                    OutFile::CurrentHoldings,
-                    Some(current_record(&moment.as_of, &entry.label, &lines)),
-                );
+                match pass.take_all(observation.holdings(), &entry.label, moment) {
+                    Some(lines) => {
+                        let _kept = pass.holdings.keep(
+                            OutFile::CurrentHoldings,
+                            Some(current_record(&moment.as_of, &entry.label, &lines)),
+                        );
+                    }
+                    None => pass.coverage = Coverage::Missing,
+                }
             }
             Err(error) => {
                 pass.holdings.fail(error.into());
                 pass.account.fail(error.into());
+                pass.coverage = Coverage::Missing;
+                received = Coverage::Missing;
             }
         }
-        if let Some(failure) = cash(reader, &entry.id, &mut facts).await {
+        for failure in cash(reader, &entry.id, &mut facts).await {
             pass.account.fail(failure);
+            received = Coverage::Missing;
         }
-        pass.account.keep(
-            OutFile::Account,
-            Some(account_record(&moment.as_of, &entry.label, &facts)),
-        );
+        match received {
+            Coverage::Full => {
+                let _kept = pass.account.keep(
+                    OutFile::Account,
+                    Some(account_record(&moment.as_of, &entry.label, &facts)),
+                );
+            }
+            Coverage::Missing => {}
+        }
     }
     pass
 }
@@ -363,8 +428,14 @@ async fn transactions(reader: &Reader, list: &[Labelled], moment: &Moment) -> Ou
         let mut seen = Occurrences::default();
         for row in &rows {
             match trade_record(&entry.label, row, &mut seen) {
-                Some(value) => outcome.keep(OutFile::Transaction, Some(value)),
-                None => outcome.skip(),
+                TradeRow::Row(value) => {
+                    let _kept = outcome.keep(OutFile::Transaction, Some(value));
+                }
+                TradeRow::Other => outcome.skip(),
+                TradeRow::Broken => {
+                    outcome.skip();
+                    outcome.fail(Failure::Shape);
+                }
             }
         }
     }
@@ -401,16 +472,13 @@ async fn daily_prices(
     };
     for instrument in instruments.values() {
         let Some(quote) = quote_instrument(instrument) else {
-            outcome.skip();
+            outcome.fail(Failure::Unavailable);
             continue;
         };
         match reader.history_daily_candles(&quote, window).await {
             Ok(candles) => {
                 for candle in &candles {
-                    match price_record(instrument, candle) {
-                        Some(value) => outcome.keep(OutFile::DailyPrice, Some(value)),
-                        None => outcome.skip(),
-                    }
+                    outcome.offer(OutFile::DailyPrice, price_record(instrument, candle));
                 }
             }
             Err(error) => outcome.fail(error.into()),
@@ -428,10 +496,10 @@ async fn instruments(reader: &Reader) -> Outcome {
         {
             Ok(master) => {
                 for entry in master.entries() {
-                    match instrument_record(market_word(market), entry) {
-                        Some(value) => outcome.keep(OutFile::Instrument, Some(value)),
-                        None => outcome.skip(),
-                    }
+                    outcome.offer(
+                        OutFile::Instrument,
+                        instrument_record(market_word(market), entry),
+                    );
                 }
             }
             Err(error) => outcome.fail(error.into()),
@@ -446,7 +514,7 @@ async fn calendars(reader: &Reader) -> Outcome {
         match reader.calendar(market).await {
             Ok(calendar) => {
                 for record in calendar_records(market_word(market), &calendar) {
-                    outcome.keep(OutFile::MarketCalendar, record);
+                    let _kept = outcome.keep(OutFile::MarketCalendar, record);
                 }
             }
             Err(error) => outcome.fail(error.into()),
@@ -455,18 +523,27 @@ async fn calendars(reader: &Reader) -> Outcome {
     outcome
 }
 
-async fn gather(reader: &Reader, moment: &Moment) -> Vec<Outcome> {
+async fn listed(
+    reader: &Reader,
+    opened: Result<LabelBook, Failure>,
+) -> Result<Vec<Labelled>, Failure> {
+    let mut book = opened?;
+    accounts(reader, &mut book).await
+}
+
+async fn gather(
+    reader: &Reader,
+    moment: &Moment,
+    book: Result<LabelBook, Failure>,
+) -> Vec<Outcome> {
     let mut outcomes = Vec::new();
-    match accounts(reader).await {
+    match listed(reader, book).await {
         Ok(list) => {
             let pass = holdings(reader, &list, moment).await;
             let mut prices = daily_prices(reader, &pass.instruments, moment).await;
-            if pass
-                .holdings
-                .failure
-                .is_some_and(|failure| failure != Failure::Rejected)
-            {
-                prices.fail(Failure::Upstream);
+            match pass.coverage {
+                Coverage::Missing => prices.fail(Failure::Upstream),
+                Coverage::Full => {}
             }
             outcomes.push(pass.holdings);
             outcomes.push(pass.account);
@@ -494,10 +571,15 @@ fn fail<Err: Write>(err: &mut Err, message: &str, exit: CollectExit) -> CollectE
     exit
 }
 
-fn keys_ready(store: &EnvSecretStore) -> bool {
-    [SecretKey::TossClientId, SecretKey::TossClientSecret]
+fn keys_ready(store: &EnvSecretStore) -> SecretPresence {
+    if [SecretKey::TossClientId, SecretKey::TossClientSecret]
         .into_iter()
-        .all(|key| store.holds(key))
+        .all(|key| store.presence(key) == SecretPresence::Present)
+    {
+        SecretPresence::Present
+    } else {
+        SecretPresence::Absent
+    }
 }
 
 fn missing_keys_message() -> String {
@@ -590,14 +672,20 @@ struct Line {
     source: Source,
     counts: Counts,
     skipped: usize,
-    failure: Option<Failure>,
+    failures: BTreeSet<Failure>,
 }
 
 impl fmt::Display for Line {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let failure = self
-            .failure
-            .map_or_else(|| "없음".to_owned(), |found| found.to_string());
+        let failure = if self.failures.is_empty() {
+            "없음".to_owned()
+        } else {
+            self.failures
+                .iter()
+                .map(ToString::to_string)
+                .collect::<Vec<String>>()
+                .join("·")
+        };
         write!(
             f,
             "{}: 새 항목 {}, 건너뜀 {}, 실패 {failure}",
@@ -612,10 +700,10 @@ fn store_outcomes(dir: &Path, outcomes: Vec<Outcome>) -> Vec<Line> {
     let mut store = Store::open(dir);
     let mut lines = Vec::new();
     for mut outcome in outcomes {
-        let completeness = if outcome.failure.is_some() {
-            Completeness::Partial
-        } else {
+        let completeness = if outcome.failures.is_empty() {
             Completeness::Whole
+        } else {
+            Completeness::Partial
         };
         let mut counted = Counts::default();
         let files: Vec<OutFile> = OutFile::ALL
@@ -638,19 +726,22 @@ fn store_outcomes(dir: &Path, outcomes: Vec<Outcome>) -> Vec<Line> {
             source: outcome.source,
             counts: counted,
             skipped: outcome.skipped,
-            failure: outcome.failure,
+            failures: outcome.failures,
         });
     }
     if store.commit().is_err() {
         for line in &mut lines {
-            line.failure = line.failure.or(Some(Failure::Storage));
+            let _fresh = line.failures.insert(Failure::Storage);
         }
     }
     lines
 }
 
 fn verdict(lines: &[Line]) -> CollectExit {
-    let failed = lines.iter().filter(|line| line.failure.is_some()).count();
+    let failed = lines
+        .iter()
+        .filter(|line| !line.failures.is_empty())
+        .count();
     if failed == 0 {
         CollectExit::Success
     } else if failed == lines.len() {
@@ -667,14 +758,14 @@ pub(crate) fn toss_collect<E: EnvSource, P: CollectPlatform, Out: Write, Err: Wr
     err: &mut Err,
 ) -> CollectExit {
     let store = EnvSecretStore::from_env(env);
-    if !keys_ready(&store) {
+    if keys_ready(&store) == SecretPresence::Absent {
         return fail(err, &missing_keys_message(), CollectExit::TossKeysMissing);
     }
     let prepared = match prepare(options, platform, err) {
         Ok(prepared) => prepared,
         Err(exit) => return exit,
     };
-    let _lock = match acquire(&prepared.lock_path) {
+    let _lock = match acquire(&prepared.lock_path, options.app_stopped) {
         Ok(lock) => lock,
         Err(refusal) => {
             return fail(err, &refusal.to_string(), CollectExit::TossLockUnavailable);
@@ -700,7 +791,8 @@ pub(crate) fn toss_collect<E: EnvSource, P: CollectPlatform, Out: Write, Err: Wr
         as_of,
         date,
     };
-    let outcomes = runtime.block_on(gather(&reader, &moment));
+    let book = LabelBook::open(&prepared.out_dir).map_err(Failure::from);
+    let outcomes = runtime.block_on(gather(&reader, &moment, book));
     let lines = store_outcomes(&prepared.out_dir, outcomes);
     for line in &lines {
         if writeln!(out, "{line}").is_err() {

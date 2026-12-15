@@ -25,11 +25,18 @@ pub fn default_lock_path(home: &Path) -> PathBuf {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AppStopConfirmation {
+    NotProvided,
+    Confirmed,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LockRefusal {
     Busy,
     RunningMarker,
     UnsafePath,
     Unreadable,
+    Unconfirmed,
 }
 
 impl fmt::Display for LockRefusal {
@@ -47,13 +54,23 @@ impl fmt::Display for LockRefusal {
             Self::Unreadable => {
                 "토큰 잠금 파일을 열거나 잠그지 못했습니다. 토스에 요청하지 않았습니다."
             }
+            Self::Unconfirmed => {
+                "잠금 파일로 앱이 꺼진 것을 확인할 수 없습니다. 앱을 완전히 끈 뒤 --app-stopped를 붙여 다시 실행하세요. 토스에 요청하지 않았습니다."
+            }
         })
     }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Hold {
+    DesktopStopped,
+    Confirmed,
 }
 
 #[derive(Debug)]
 pub struct TokenLock {
     file: File,
+    hold: Hold,
 }
 
 impl TokenLock {
@@ -63,10 +80,23 @@ impl TokenLock {
     }
 }
 
+impl Drop for TokenLock {
+    fn drop(&mut self) {
+        match self.hold {
+            Hold::Confirmed => match rewrite(&mut self.file, SMOKE_STOPPED_CONTENT) {
+                Ok(()) | Err(_) => {}
+            },
+            Hold::DesktopStopped => {}
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Origin {
-    Created,
-    Found,
+enum Content {
+    DesktopStopped,
+    SmokeStopped,
+    Running,
+    Unrecognized,
 }
 
 fn parent_of(path: &Path) -> Result<&Path, LockRefusal> {
@@ -84,15 +114,33 @@ fn parent_of(path: &Path) -> Result<&Path, LockRefusal> {
     Ok(parent)
 }
 
-fn ensure_parent(parent: &Path) -> Result<(), LockRefusal> {
-    match fs::symlink_metadata(parent) {
-        Ok(metadata) if metadata.is_dir() && !metadata.file_type().is_symlink() => Ok(()),
-        Ok(_) => Err(LockRefusal::UnsafePath),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => DirBuilder::new()
-            .mode(DIR_MODE)
-            .create(parent)
-            .map_err(|_error| LockRefusal::Unreadable),
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Presence {
+    Present,
+    Missing,
+}
+
+fn presence(path: &Path) -> Result<Presence, LockRefusal> {
+    match fs::symlink_metadata(path) {
+        Ok(_) => Ok(Presence::Present),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(Presence::Missing),
         Err(_) => Err(LockRefusal::Unreadable),
+    }
+}
+
+fn check_parent(parent: &Path) -> Result<(), LockRefusal> {
+    let metadata = fs::symlink_metadata(parent).map_err(|_error| LockRefusal::Unreadable)?;
+    if metadata.is_dir() && !metadata.file_type().is_symlink() {
+        Ok(())
+    } else {
+        Err(LockRefusal::UnsafePath)
+    }
+}
+
+fn confirmed(confirmation: AppStopConfirmation) -> Result<(), LockRefusal> {
+    match confirmation {
+        AppStopConfirmation::Confirmed => Ok(()),
+        AppStopConfirmation::NotProvided => Err(LockRefusal::Unconfirmed),
     }
 }
 
@@ -117,7 +165,66 @@ fn open_existing(path: &Path) -> Result<File, LockRefusal> {
     Ok(file)
 }
 
-fn open_lock(path: &Path) -> Result<(File, Origin), LockRefusal> {
+fn try_hold(file: &File) -> Result<(), LockRefusal> {
+    match file.try_lock() {
+        Ok(()) => Ok(()),
+        Err(TryLockError::WouldBlock) => Err(LockRefusal::Busy),
+        Err(TryLockError::Error(_)) => Err(LockRefusal::Unreadable),
+    }
+}
+
+fn classify(file: &mut File) -> Result<Content, LockRefusal> {
+    file.seek(SeekFrom::Start(0))
+        .map_err(|_error| LockRefusal::Unreadable)?;
+    let mut raw = Vec::new();
+    file.take(READ_LIMIT)
+        .read_to_end(&mut raw)
+        .map_err(|_error| LockRefusal::Unreadable)?;
+    let text = std::str::from_utf8(&raw)
+        .ok()
+        .filter(|_text| raw.len() <= MAX_CONTENT_BYTES);
+    Ok(match text {
+        Some(DESKTOP_STOPPED_CONTENT) => Content::DesktopStopped,
+        Some(SMOKE_STOPPED_CONTENT) => Content::SmokeStopped,
+        Some(DESKTOP_RUNNING_CONTENT | SMOKE_RUNNING_CONTENT) => Content::Running,
+        Some(_) | None => Content::Unrecognized,
+    })
+}
+
+fn rewrite(file: &mut File, content: &str) -> io::Result<()> {
+    file.set_len(0)?;
+    file.seek(SeekFrom::Start(0))?;
+    file.write_all(content.as_bytes())?;
+    file.sync_data()
+}
+
+fn mark_running(mut file: File) -> Result<TokenLock, LockRefusal> {
+    rewrite(&mut file, SMOKE_RUNNING_CONTENT).map_err(|_error| LockRefusal::Unreadable)?;
+    Ok(TokenLock {
+        file,
+        hold: Hold::Confirmed,
+    })
+}
+
+fn lock_existing(path: &Path, confirmation: AppStopConfirmation) -> Result<TokenLock, LockRefusal> {
+    let mut file = open_existing(path)?;
+    try_hold(&file)?;
+    match classify(&mut file)? {
+        Content::DesktopStopped => Ok(TokenLock {
+            file,
+            hold: Hold::DesktopStopped,
+        }),
+        Content::SmokeStopped => {
+            confirmed(confirmation)?;
+            mark_running(file)
+        }
+        Content::Running => Err(LockRefusal::RunningMarker),
+        Content::Unrecognized => Err(LockRefusal::UnsafePath),
+    }
+}
+
+fn create_new(path: &Path, confirmation: AppStopConfirmation) -> Result<TokenLock, LockRefusal> {
+    confirmed(confirmation)?;
     match OpenOptions::new()
         .read(true)
         .write(true)
@@ -125,58 +232,32 @@ fn open_lock(path: &Path) -> Result<(File, Origin), LockRefusal> {
         .mode(FILE_MODE)
         .open(path)
     {
-        Ok(file) => Ok((file, Origin::Created)),
+        Ok(file) => {
+            try_hold(&file)?;
+            mark_running(file)
+        }
         Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
-            open_existing(path).map(|file| (file, Origin::Found))
+            lock_existing(path, confirmation)
         }
         Err(_) => Err(LockRefusal::Unreadable),
     }
 }
 
-fn content(file: &mut File) -> Result<Vec<u8>, LockRefusal> {
-    file.seek(SeekFrom::Start(0))
-        .map_err(|_error| LockRefusal::Unreadable)?;
-    let mut raw = Vec::new();
-    file.take(READ_LIMIT)
-        .read_to_end(&mut raw)
-        .map_err(|_error| LockRefusal::Unreadable)?;
-    Ok(raw)
-}
-
-fn mark_stopped(file: &mut File) -> io::Result<()> {
-    file.set_len(0)?;
-    file.seek(SeekFrom::Start(0))?;
-    file.write_all(SMOKE_STOPPED_CONTENT.as_bytes())?;
-    file.sync_data()
-}
-
-fn judge(file: &mut File, origin: Origin) -> Result<(), LockRefusal> {
-    let raw = content(file)?;
-    if raw.is_empty() && origin == Origin::Created {
-        return mark_stopped(file).map_err(|_error| LockRefusal::Unreadable);
-    }
-    let text = std::str::from_utf8(&raw)
-        .ok()
-        .filter(|_text| raw.len() <= MAX_CONTENT_BYTES)
-        .ok_or(LockRefusal::UnsafePath)?;
-    if text == DESKTOP_STOPPED_CONTENT || text == SMOKE_STOPPED_CONTENT {
-        Ok(())
-    } else if text == DESKTOP_RUNNING_CONTENT || text == SMOKE_RUNNING_CONTENT {
-        Err(LockRefusal::RunningMarker)
-    } else {
-        Err(LockRefusal::UnsafePath)
-    }
-}
-
-pub fn acquire(path: &Path) -> Result<TokenLock, LockRefusal> {
+pub fn acquire(path: &Path, confirmation: AppStopConfirmation) -> Result<TokenLock, LockRefusal> {
     let parent = parent_of(path)?;
-    ensure_parent(parent)?;
-    let (mut file, origin) = open_lock(path)?;
-    match file.try_lock() {
-        Ok(()) => {}
-        Err(TryLockError::WouldBlock) => return Err(LockRefusal::Busy),
-        Err(TryLockError::Error(_)) => return Err(LockRefusal::Unreadable),
+    match presence(parent)? {
+        Presence::Missing => {
+            confirmed(confirmation)?;
+            DirBuilder::new()
+                .mode(DIR_MODE)
+                .create(parent)
+                .map_err(|_error| LockRefusal::Unreadable)?;
+        }
+        Presence::Present => {}
     }
-    judge(&mut file, origin)?;
-    Ok(TokenLock { file })
+    check_parent(parent)?;
+    match presence(path)? {
+        Presence::Present => lock_existing(path, confirmation),
+        Presence::Missing => create_new(path, confirmation),
+    }
 }

@@ -4421,6 +4421,7 @@ dependencies = [
  "serde_json",
  "testkit",
  "tokio",
+ "toss-smoke",
 ]
 
 [[package]]

@@ -14,6 +14,7 @@ use crate::records::parse_line;
 const KST_SECONDS: i32 = 32_400;
 const DAY_SECONDS: i64 = 86_400;
 const ACCOUNT_DIGITS: u32 = 8;
+const MASK_MARKS: [char; 5] = ['*', '＊', '●', '•', '○'];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum OutFile {
@@ -131,33 +132,69 @@ pub(crate) fn key_of(file: OutFile, value: &Value) -> Option<String> {
     }
 }
 
-pub(crate) fn accepted(file: OutFile, value: &Value) -> bool {
-    let shaped = key_of(file, value).is_some();
-    match file.checked() {
-        Checked::NotionInput => shaped && parse_line(&value.to_string(), 1).is_ok(),
-        Checked::LocalOnly => shaped,
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Acceptance {
+    Accepted,
+    Refused,
+}
+
+pub(crate) fn accepted(file: OutFile, value: &Value) -> Acceptance {
+    match (key_of(file, value), file.checked()) {
+        (None, _) => Acceptance::Refused,
+        (Some(_), Checked::LocalOnly) => Acceptance::Accepted,
+        (Some(_), Checked::NotionInput) => match parse_line(&value.to_string(), 1) {
+            Ok(_) => Acceptance::Accepted,
+            Err(_) => Acceptance::Refused,
+        },
     }
 }
 
-pub(crate) fn account_like(value: &str) -> bool {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum NameRisk {
+    Plain,
+    AccountLike,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Mask {
+    Absent,
+    Present,
+}
+
+pub(crate) fn account_like(value: &str) -> NameRisk {
     let mut run = 0_u32;
+    let mut mask = Mask::Absent;
     for letter in value.chars() {
+        if letter.is_alphabetic() {
+            run = 0;
+            mask = Mask::Absent;
+            continue;
+        }
         if letter.is_numeric() {
             run = run.saturating_add(1);
-        } else if letter.is_alphabetic() {
-            run = 0;
         }
-        if run >= ACCOUNT_DIGITS {
-            return true;
+        if MASK_MARKS.contains(&letter) {
+            mask = Mask::Present;
+        }
+        if run >= ACCOUNT_DIGITS || (run > 0 && mask == Mask::Present) {
+            return NameRisk::AccountLike;
         }
     }
-    false
+    NameRisk::Plain
 }
 
 fn safe_name(name: Option<&str>, symbol: &str) -> String {
-    name.filter(|value| !value.trim().is_empty() && !account_like(value))
+    name.filter(|value| !value.trim().is_empty() && account_like(value) == NameRisk::Plain)
         .unwrap_or(symbol)
         .to_owned()
+}
+
+fn plain(text: String) -> String {
+    if text.contains('.') {
+        text.trim_end_matches('0').trim_end_matches('.').to_owned()
+    } else {
+        text
+    }
 }
 
 fn number(value: impl Display) -> String {
@@ -363,10 +400,16 @@ struct Trade<'data> {
     time: Timestamp,
 }
 
-fn trade(data: &domain::TransactionData) -> Option<Trade<'_>> {
-    let side = match data.kind {
-        TransactionKind::Buy => "buy",
-        TransactionKind::Sell => "sell",
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TradeKind {
+    Trade,
+    Other,
+}
+
+fn side_of(kind: &TransactionKind) -> Option<&'static str> {
+    match kind {
+        TransactionKind::Buy => Some("buy"),
+        TransactionKind::Sell => Some("sell"),
         TransactionKind::SecuritiesTransferIn
         | TransactionKind::SecuritiesTransferOut
         | TransactionKind::Deposit
@@ -376,16 +419,22 @@ fn trade(data: &domain::TransactionData) -> Option<Trade<'_>> {
         | TransactionKind::Dividend
         | TransactionKind::Interest
         | TransactionKind::Fee
-        | TransactionKind::Unknown(_) => return None,
-    };
-    match (data.settlement, data.cancellation) {
-        (Settlement::Settled, Cancellation::Regular) => {}
-        (Settlement::Pending, _) | (Settlement::Settled, Cancellation::Cancelled) => {
-            return None;
-        }
+        | TransactionKind::Unknown(_) => None,
     }
+}
+
+fn trade_kind(data: &domain::TransactionData) -> TradeKind {
+    match (side_of(&data.kind), data.settlement, data.cancellation) {
+        (Some(_), Settlement::Settled, Cancellation::Regular) => TradeKind::Trade,
+        (None, _, _)
+        | (Some(_), Settlement::Pending, _)
+        | (Some(_), Settlement::Settled, Cancellation::Cancelled) => TradeKind::Other,
+    }
+}
+
+fn trade(data: &domain::TransactionData) -> Option<Trade<'_>> {
     Some(Trade {
-        side,
+        side: side_of(&data.kind)?,
         market: market_text(&data.market)?,
         symbol: data.symbol.as_ref()?.as_str(),
         quantity: number(data.quantity?.as_decimal()),
@@ -395,27 +444,41 @@ fn trade(data: &domain::TransactionData) -> Option<Trade<'_>> {
     })
 }
 
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum TradeRow {
+    Row(Value),
+    Other,
+    Broken,
+}
+
 pub(crate) fn trade_record(
     account: &str,
     observed: &ObservedTransaction,
     seen: &mut Occurrences,
-) -> Option<Value> {
+) -> TradeRow {
     let data = observed.transaction().data();
+    match trade_kind(data) {
+        TradeKind::Trade => {}
+        TradeKind::Other => return TradeRow::Other,
+    }
+    trade_line(account, data, seen).map_or(TradeRow::Broken, TradeRow::Row)
+}
+
+fn trade_line(
+    account: &str,
+    data: &domain::TransactionData,
+    seen: &mut Occurrences,
+) -> Option<Value> {
     let found = trade(data)?;
     let executed_at = kst_instant(found.time)?;
+    let fee_tax = data.commission.checked_add(&data.tax).ok()?;
     let base = [
-        account.to_owned(),
         found.market.to_owned(),
         found.symbol.to_owned(),
         found.side.to_owned(),
-        found.quantity.clone(),
-        found.price.clone(),
-        found.amount.clone(),
-        money(data.commission),
-        money(data.tax),
-        date_text(data.settlement_date),
+        plain(found.quantity.clone()),
+        plain(found.price.clone()),
         number(found.time.utc_seconds().as_i64()),
-        number(found.time.nanosecond().as_u32()),
     ]
     .join("|");
     let occurrence = seen.next(&base);
@@ -435,9 +498,7 @@ pub(crate) fn trade_record(
     line.insert("quantity".to_owned(), Value::from(found.quantity));
     line.insert("price".to_owned(), Value::from(found.price));
     line.insert("amount".to_owned(), Value::from(found.amount));
-    if let Ok(total) = data.commission.checked_add(&data.tax) {
-        line.insert("fee_tax".to_owned(), Value::from(money(total)));
-    }
+    line.insert("fee_tax".to_owned(), Value::from(money(fee_tax)));
     line.insert(
         "currency".to_owned(),
         Value::from(currency_text(data.currency)),

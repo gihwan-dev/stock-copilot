@@ -22,8 +22,8 @@ mod tests {
     use stock_collect::records::parse_jsonl;
     use stock_collect::toss::{TossRuntime, default_out_dir};
     use stock_collect::toss_lock::{
-        DESKTOP_RUNNING_CONTENT, DESKTOP_STOPPED_CONTENT, SMOKE_RUNNING_CONTENT,
-        SMOKE_STOPPED_CONTENT, default_lock_path,
+        APP_DATA_DIR_NAME, AppStopConfirmation, DESKTOP_RUNNING_CONTENT, DESKTOP_STOPPED_CONTENT,
+        LOCK_FILE_NAME, SMOKE_RUNNING_CONTENT, SMOKE_STOPPED_CONTENT, acquire, default_lock_path,
     };
     use testkit::{FakeToss, FakeTossReply, FakeTossRequest};
 
@@ -434,7 +434,17 @@ mod tests {
         fn run(&self) -> Outcome {
             let out = self.out_dir();
             let out_text = out.to_str().expect("utf8");
+            self.run_with(&FULL_ENV, &["toss", "--out-dir", out_text, "--app-stopped"])
+        }
+
+        fn run_unconfirmed(&self) -> Outcome {
+            let out = self.out_dir();
+            let out_text = out.to_str().expect("utf8");
             self.run_with(&FULL_ENV, &["toss", "--out-dir", out_text])
+        }
+
+        fn lock_text(&self) -> String {
+            std::fs::read_to_string(self.lock_path()).expect("lock")
         }
 
         fn read(&self, name: &str) -> String {
@@ -539,19 +549,32 @@ mod tests {
         };
         assert_eq!(
             parse_args(&words(&["toss"])),
-            Ok(Command::Toss(TossOptions { out_dir: None }))
+            Ok(Command::Toss(TossOptions {
+                out_dir: None,
+                app_stopped: AppStopConfirmation::NotProvided
+            }))
         );
         assert_eq!(
             parse_args(&words(&["toss", "--out-dir", "/data/x"])),
             Ok(Command::Toss(TossOptions {
-                out_dir: Some(PathBuf::from("/data/x"))
+                out_dir: Some(PathBuf::from("/data/x")),
+                app_stopped: AppStopConfirmation::NotProvided
             }))
         );
         assert_eq!(
-            parse_args(&words(&["toss", "--out-dir=/data/y"])),
+            parse_args(&words(&["toss", "--app-stopped", "--out-dir=/data/y"])),
             Ok(Command::Toss(TossOptions {
-                out_dir: Some(PathBuf::from("/data/y"))
+                out_dir: Some(PathBuf::from("/data/y")),
+                app_stopped: AppStopConfirmation::Confirmed
             }))
+        );
+        assert_eq!(
+            parse_args(&words(&["toss", "--app-stopped", "--app-stopped"])),
+            Err(CliError::DuplicateOption)
+        );
+        assert_eq!(
+            parse_args(&words(&["toss", "--app-stopped=yes"])),
+            Err(CliError::UnknownOption)
         );
         assert_eq!(parse_args(&words(&["toss", "--help"])), Ok(Command::Usage));
         assert_eq!(
@@ -586,16 +609,20 @@ mod tests {
         );
         assert_eq!(
             [
+                APP_DATA_DIR_NAME,
+                LOCK_FILE_NAME,
                 DESKTOP_RUNNING_CONTENT,
                 DESKTOP_STOPPED_CONTENT,
                 SMOKE_RUNNING_CONTENT,
                 SMOKE_STOPPED_CONTENT
             ],
             [
-                "version=1\nowner=desktop-app\nstate=running\n",
-                "version=1\nowner=desktop-app\nstate=stopped\n",
-                "version=1\nowner=toss-smoke\nstate=running\n",
-                "version=1\nowner=toss-smoke\nstate=stopped\n",
+                toss_smoke::lock::APP_DATA_DIR_NAME,
+                toss_smoke::lock::LOCK_FILE_NAME,
+                toss_smoke::lock::DESKTOP_RUNNING_CONTENT,
+                toss_smoke::lock::DESKTOP_STOPPED_CONTENT,
+                toss_smoke::lock::SMOKE_RUNNING_CONTENT,
+                toss_smoke::lock::SMOKE_STOPPED_CONTENT,
             ]
         );
         assert_eq!(
@@ -916,6 +943,15 @@ mod tests {
         }
     }
 
+    fn assert_refused(setup: &Setup, refused: &Outcome, hint: &str) {
+        assert_eq!(refused.exit, CollectExit::TossLockUnavailable);
+        assert_eq!(refused.exit.status().as_u8(), 12);
+        assert_eq!(refused.stdout, "");
+        assert_eq!(refused.stderr.lines().count(), 1, "{}", refused.stderr);
+        assert!(refused.stderr.contains(hint), "{}", refused.stderr);
+        assert_eq!(setup.fake.requests(), Vec::new());
+    }
+
     fn assert_busy(setup: &Setup) {
         let holder = File::options()
             .read(true)
@@ -923,57 +959,100 @@ mod tests {
             .open(setup.lock_path())
             .expect("open");
         holder.try_lock().expect("hold lock");
-        let busy = setup.run();
-        assert_eq!(busy.exit, CollectExit::TossLockUnavailable);
-        assert_eq!(busy.stdout, "");
-        assert!(busy.stderr.contains("toss-smoke"));
-        assert_eq!(setup.fake.requests(), Vec::new());
+        assert_refused(setup, &setup.run(), "toss-smoke");
+        assert_refused(setup, &setup.run_unconfirmed(), "toss-smoke");
+    }
+
+    fn write_marker(setup: &Setup, marker: &str) {
+        let parent = setup.lock_path().parent().expect("parent").to_path_buf();
+        std::fs::create_dir_all(&parent).expect("parent");
+        std::fs::write(setup.lock_path(), marker).expect("marker");
     }
 
     #[test]
     fn held_lock_or_running_marker_stops_before_any_request() {
         let setup = setup("lock");
-        let parent = setup.lock_path().parent().expect("parent").to_path_buf();
-        std::fs::create_dir_all(&parent).expect("parent");
-        std::fs::write(setup.lock_path(), SMOKE_STOPPED_CONTENT).expect("marker");
-        assert_busy(&setup);
-
+        for marker in [DESKTOP_STOPPED_CONTENT, SMOKE_STOPPED_CONTENT] {
+            write_marker(&setup, marker);
+            assert_busy(&setup);
+            assert_eq!(setup.lock_text(), marker);
+        }
         for marker in [
             DESKTOP_RUNNING_CONTENT,
             SMOKE_RUNNING_CONTENT,
             "",
             "garbage",
         ] {
-            std::fs::write(setup.lock_path(), marker).expect("marker");
-            let refused = setup.run();
-            assert_eq!(refused.exit, CollectExit::TossLockUnavailable, "{marker:?}");
-            assert_eq!(setup.fake.requests(), Vec::new(), "{marker:?}");
-            assert_eq!(
-                std::fs::read_to_string(setup.lock_path()).expect("lock"),
-                marker
+            write_marker(&setup, marker);
+            assert_refused(&setup, &setup.run(), "토스에 요청하지 않았습니다");
+            assert_refused(
+                &setup,
+                &setup.run_unconfirmed(),
+                "토스에 요청하지 않았습니다",
             );
-        }
-
-        for marker in [DESKTOP_STOPPED_CONTENT, SMOKE_STOPPED_CONTENT] {
-            std::fs::write(setup.lock_path(), marker).expect("marker");
-            assert_eq!(setup.run().exit, CollectExit::Success, "{marker:?}");
-            assert_eq!(
-                std::fs::read_to_string(setup.lock_path()).expect("lock"),
-                marker
-            );
+            assert_eq!(setup.lock_text(), marker);
         }
     }
 
     #[test]
-    fn missing_lock_file_is_created_as_a_stopped_marker() {
+    fn only_a_desktop_stopped_marker_skips_the_app_stopped_confirmation() {
+        let desktop = setup("desktop-stopped");
+        write_marker(&desktop, DESKTOP_STOPPED_CONTENT);
+        let proven = desktop.run_unconfirmed();
+        assert_eq!(proven.exit, CollectExit::Success, "{}", proven.stderr);
+        assert_eq!(desktop.lock_text(), DESKTOP_STOPPED_CONTENT);
+
+        let other = setup("smoke-stopped");
+        write_marker(&other, SMOKE_STOPPED_CONTENT);
+        assert_refused(&other, &other.run_unconfirmed(), "--app-stopped");
+        assert_eq!(other.lock_text(), SMOKE_STOPPED_CONTENT);
+        let confirmed = other.run();
+        assert_eq!(confirmed.exit, CollectExit::Success, "{}", confirmed.stderr);
+        assert_eq!(other.lock_text(), SMOKE_STOPPED_CONTENT);
+    }
+
+    #[test]
+    fn missing_lock_file_or_folder_needs_the_app_stopped_confirmation() {
         let setup = setup("fresh-lock");
+        let folder = setup.lock_path().parent().expect("parent").to_path_buf();
+        assert!(!folder.exists());
+        assert_refused(&setup, &setup.run_unconfirmed(), "--app-stopped");
+        assert!(!folder.exists());
+        let created = setup.run();
+        assert_eq!(created.exit, CollectExit::Success, "{}", created.stderr);
+        assert_eq!(setup.lock_text(), SMOKE_STOPPED_CONTENT);
+
+        std::fs::remove_file(setup.lock_path()).expect("remove lock");
+        setup.fake.clear_requests();
+        assert_refused(&setup, &setup.run_unconfirmed(), "--app-stopped");
         assert!(!setup.lock_path().exists());
         assert_eq!(setup.run().exit, CollectExit::Success);
-        assert_eq!(
-            std::fs::read_to_string(setup.lock_path()).expect("lock"),
-            SMOKE_STOPPED_CONTENT
-        );
+        assert_eq!(setup.lock_text(), SMOKE_STOPPED_CONTENT);
     }
+
+    #[test]
+    fn confirmed_lock_reads_running_until_it_is_released() {
+        let smoke = setup("running-marker");
+        let path = smoke.lock_path();
+        assert_eq!(
+            acquire(&path, AppStopConfirmation::NotProvided).map(|_held| ()),
+            Err(stock_collect::toss_lock::LockRefusal::Unconfirmed)
+        );
+        let held = acquire(&path, AppStopConfirmation::Confirmed).expect("lock");
+        assert_eq!(smoke.lock_text(), SMOKE_RUNNING_CONTENT);
+        assert_eq!(
+            acquire(&path, AppStopConfirmation::Confirmed).map(|_other| ()),
+            Err(stock_collect::toss_lock::LockRefusal::Busy)
+        );
+        release(held);
+        assert_eq!(smoke.lock_text(), SMOKE_STOPPED_CONTENT);
+        let desktop = setup("desktop-held");
+        write_marker(&desktop, DESKTOP_STOPPED_CONTENT);
+        release(acquire(&desktop.lock_path(), AppStopConfirmation::NotProvided).expect("lock"));
+        assert_eq!(desktop.lock_text(), DESKTOP_STOPPED_CONTENT);
+    }
+
+    fn release(_lock: stock_collect::toss_lock::TokenLock) {}
 
     #[test]
     fn rate_limited_reads_are_retried_without_duplicate_trades() {
@@ -1099,10 +1178,307 @@ mod tests {
     #[test]
     fn default_out_dir_is_under_the_home_folder() {
         let setup = setup("default");
-        let outcome = setup.run_with(&FULL_ENV, &["toss"]);
+        let outcome = setup.run_with(&FULL_ENV, &["toss", "--app-stopped"]);
         assert_eq!(outcome.exit, CollectExit::Success, "{}", outcome.stderr);
         let folder = default_out_dir(&setup.home());
         assert!(folder.join("transaction.jsonl").is_file());
         assert!(folder.join("state.json").is_file());
+    }
+
+    fn line_of<'text>(stdout: &'text str, label: &str) -> &'text str {
+        stdout
+            .lines()
+            .find(|line| line.starts_with(&format!("{label}: ")))
+            .expect("source line")
+    }
+
+    fn two_brokerage(first: i64, second: i64) -> Value {
+        json!({"result": [
+            {"accountNo": OTHER_PLAIN, "accountSeq": first, "accountType": "BROKERAGE"},
+            {"accountNo": ACCOUNT_PLAIN, "accountSeq": second, "accountType": "BROKERAGE"}
+        ]})
+    }
+
+    fn server_error() -> FakeTossReply {
+        FakeTossReply::status(500, &json!({"error": {"code": "internal-server-error"}}))
+    }
+
+    #[test]
+    fn rejected_holding_keeps_previous_holdings_list_and_flags_prices() {
+        let setup = setup("rejected-holding");
+        assert_eq!(setup.run().exit, CollectExit::Success);
+        let before = setup.read("current_holdings.jsonl");
+        let mut broken = holdings();
+        broken["result"]["items"][2]["averagePurchasePrice"] = json!("155.3000000000001");
+        setup
+            .fake
+            .route("GET", "/api/v1/holdings", None, ok(&broken));
+        let outcome = setup.run();
+        assert_eq!(outcome.exit, CollectExit::LoadPartiallyFailed);
+        assert_eq!(setup.read("current_holdings.jsonl"), before);
+        assert_eq!(
+            line_of(&outcome.stdout, "보유 종목"),
+            "보유 종목: 새 항목 0, 건너뜀 3, 실패 레코드 거부"
+        );
+        assert!(
+            line_of(&outcome.stdout, "일봉").ends_with("실패 선행 소스 실패"),
+            "{}",
+            outcome.stdout
+        );
+    }
+
+    #[test]
+    fn every_failure_class_is_reported_and_prices_flag_missing_holdings() {
+        let setup = setup("two-failures");
+        setup.fake.route(
+            "GET",
+            "/api/v1/accounts",
+            None,
+            ok(&two_brokerage(413, 520)),
+        );
+        let mut broken = holdings();
+        broken["result"]["items"][2]["averagePurchasePrice"] = json!("155.3000000000001");
+        setup.fake.route(
+            "GET",
+            "/api/v1/holdings",
+            None,
+            vec![FakeTossReply::ok(&broken), server_error()],
+        );
+        let outcome = setup.run();
+        assert_eq!(outcome.exit, CollectExit::LoadPartiallyFailed);
+        let held = line_of(&outcome.stdout, "보유 종목");
+        assert!(held.ends_with("실패 서버 오류·레코드 거부"), "{held}");
+        assert!(
+            line_of(&outcome.stdout, "일봉").contains("선행 소스 실패"),
+            "{}",
+            outcome.stdout
+        );
+        assert_eq!(setup.read("current_holdings.jsonl"), "");
+    }
+
+    #[test]
+    fn failed_holdings_or_cash_keep_previous_account_values() {
+        let setup = setup("account-keep");
+        assert_eq!(setup.run().exit, CollectExit::Success);
+        let before = setup.read("account.jsonl");
+        assert!(before.contains("valuation_krw"));
+
+        setup
+            .fake
+            .route("GET", "/api/v1/holdings", None, vec![server_error()]);
+        let held = setup.run();
+        assert_eq!(held.exit, CollectExit::LoadPartiallyFailed);
+        assert_eq!(setup.read("account.jsonl"), before);
+        assert!(
+            line_of(&held.stdout, "계좌").contains("서버 오류"),
+            "{}",
+            held.stdout
+        );
+
+        setup
+            .fake
+            .route("GET", "/api/v1/holdings", None, ok(&holdings()));
+        setup.fake.route(
+            "GET",
+            "/api/v1/buying-power",
+            Some("currency=USD"),
+            vec![server_error()],
+        );
+        let cash = setup.run();
+        assert_eq!(cash.exit, CollectExit::LoadPartiallyFailed);
+        assert_eq!(setup.read("account.jsonl"), before);
+        assert!(
+            line_of(&cash.stdout, "계좌").contains("서버 오류"),
+            "{}",
+            cash.stdout
+        );
+    }
+
+    #[test]
+    fn unusable_values_are_failures_that_keep_previous_lines() {
+        let cash = setup("negative");
+        assert_eq!(cash.run().exit, CollectExit::Success);
+        let before = cash.read("account.jsonl");
+        cash.fake.route(
+            "GET",
+            "/api/v1/buying-power",
+            Some("currency=KRW"),
+            ok(&json!({"result": {"currency": "KRW", "cashBuyingPower": "-1000"}})),
+        );
+        let outcome = cash.run();
+        assert_eq!(outcome.exit, CollectExit::LoadPartiallyFailed);
+        assert_eq!(cash.read("account.jsonl"), before);
+        assert!(
+            line_of(&outcome.stdout, "계좌").ends_with("실패 응답 형식"),
+            "{}",
+            outcome.stdout
+        );
+
+        let fresh = setup("fee-overflow");
+        let mut rows = transactions();
+        rows["result"]["transactions"][2]["commission"] = json!("0.1234567890123456789012345678");
+        rows["result"]["transactions"][2]["tax"] = json!("1000000000");
+        fresh
+            .fake
+            .route("GET", "/api/v1/transactions", None, ok(&rows));
+        let trades = fresh.run();
+        assert_eq!(trades.exit, CollectExit::LoadPartiallyFailed);
+        assert_eq!(
+            line_of(&trades.stdout, "거래 내역"),
+            "거래 내역: 새 항목 3, 건너뜀 2, 실패 응답 형식"
+        );
+        assert!(
+            fresh
+                .lines("transaction.jsonl")
+                .iter()
+                .all(|line| line["side"] != "sell")
+        );
+    }
+
+    #[test]
+    fn masked_account_tails_in_names_fall_back_to_the_symbol() {
+        let setup = setup("masked");
+        let mut masked = holdings();
+        masked["result"]["items"][0]["name"] = json!("메모 ***-**-437731");
+        setup
+            .fake
+            .route("GET", "/api/v1/holdings", None, ok(&masked));
+        let outcome = setup.run();
+        assert_eq!(outcome.exit, CollectExit::Success, "{}", outcome.stdout);
+        assert_eq!(
+            setup.lines("current_holdings.jsonl")[0]["holdings"][0]["name"],
+            "005930"
+        );
+        assert_absent(&setup, &outcome, &["437731"]);
+    }
+
+    #[test]
+    fn no_brokerage_account_keeps_previous_files_and_exits_nine() {
+        let setup = setup("no-account");
+        assert_eq!(setup.run().exit, CollectExit::Success);
+        let holdings_before = setup.read("current_holdings.jsonl");
+        let account_before = setup.read("account.jsonl");
+        setup.fake.route(
+            "GET",
+            "/api/v1/accounts",
+            None,
+            ok(&json!({"result": [
+                {"accountNo": OTHER_PLAIN, "accountSeq": 520_i64, "accountType": "PENSION_SAVINGS"}
+            ]})),
+        );
+        let outcome = setup.run();
+        assert_eq!(outcome.exit, CollectExit::LoadPartiallyFailed);
+        for label in ["보유 종목", "계좌", "거래 내역"] {
+            assert!(
+                line_of(&outcome.stdout, label).ends_with("실패 계좌 없음"),
+                "{}",
+                outcome.stdout
+            );
+        }
+        assert_eq!(setup.read("current_holdings.jsonl"), holdings_before);
+        assert_eq!(setup.read("account.jsonl"), account_before);
+    }
+
+    fn account_labels(setup: &Setup) -> BTreeSet<String> {
+        setup
+            .lines("account.jsonl")
+            .iter()
+            .map(|line| line["account"].as_str().expect("label").to_owned())
+            .collect()
+    }
+
+    #[test]
+    fn account_labels_survive_a_closed_account() {
+        let setup = setup("labels");
+        setup.fake.route(
+            "GET",
+            "/api/v1/accounts",
+            None,
+            ok(&two_brokerage(100, 413)),
+        );
+        assert_eq!(setup.run().exit, CollectExit::Success);
+        let trades = setup.read("transaction.jsonl");
+        assert_eq!(setup.lines("transaction.jsonl").len(), 8);
+
+        setup
+            .fake
+            .route("GET", "/api/v1/accounts", None, ok(&accounts()));
+        let outcome = setup.run();
+        assert_eq!(outcome.exit, CollectExit::Success, "{}", outcome.stdout);
+        assert_eq!(
+            line_of(&outcome.stdout, "거래 내역"),
+            "거래 내역: 새 항목 0, 건너뜀 5, 실패 없음"
+        );
+        assert_eq!(setup.read("transaction.jsonl"), trades);
+        assert_eq!(
+            account_labels(&setup),
+            BTreeSet::from(["계좌 2".to_owned()])
+        );
+
+        setup
+            .fake
+            .route("GET", "/api/v1/accounts", None, ok(&two_brokerage(77, 413)));
+        let reopened = setup.run();
+        assert_eq!(reopened.exit, CollectExit::Success, "{}", reopened.stdout);
+        assert_eq!(
+            account_labels(&setup),
+            BTreeSet::from(["계좌 2".to_owned(), "계좌 3".to_owned()])
+        );
+    }
+
+    #[test]
+    fn lost_account_labels_stop_account_sources_instead_of_renumbering() {
+        let setup = setup("labels-lost");
+        assert_eq!(setup.run().exit, CollectExit::Success);
+        let labels = setup.out_dir().join("accounts.json");
+        assert!(labels.is_file());
+        let before: Vec<String> = SOURCE_FILES.iter().map(|name| setup.read(name)).collect();
+        for broken in [
+            None,
+            Some("{ not json"),
+            Some("{\"version\":1,\"accounts\":[{\"seq\":413,\"number\":0}]}"),
+        ] {
+            match broken {
+                None => std::fs::remove_file(&labels).expect("remove labels"),
+                Some(text) => std::fs::write(&labels, text).expect("break labels"),
+            }
+            let outcome = setup.run();
+            assert_eq!(outcome.exit, CollectExit::LoadPartiallyFailed);
+            for label in ["보유 종목", "계좌", "거래 내역"] {
+                assert!(
+                    line_of(&outcome.stdout, label).ends_with("실패 계좌 이름표 분실"),
+                    "{}",
+                    outcome.stdout
+                );
+            }
+            for (name, previous) in SOURCE_FILES.iter().zip(&before) {
+                assert_eq!(&setup.read(name), previous, "{name}");
+            }
+        }
+    }
+
+    #[test]
+    fn execution_ids_ignore_fees_settlement_digits_and_nanoseconds() {
+        let setup = setup("stable-ids");
+        assert_eq!(setup.run().exit, CollectExit::Success);
+        let trades = setup.read("transaction.jsonl");
+        let mut revised = transactions();
+        let row = &mut revised["result"]["transactions"][1];
+        row["commission"] = json!("0.6");
+        row["tax"] = json!("0.01");
+        row["settlementDate"] = json!("2026-03-23");
+        row["quantity"] = json!("3.000");
+        row["filledPrice"] = json!("189.1200");
+        row["transactionTime"] = json!("2026-03-20T06:30:00.250+09:00");
+        setup
+            .fake
+            .route("GET", "/api/v1/transactions", None, ok(&revised));
+        let outcome = setup.run();
+        assert_eq!(outcome.exit, CollectExit::Success, "{}", outcome.stdout);
+        assert_eq!(
+            line_of(&outcome.stdout, "거래 내역"),
+            "거래 내역: 새 항목 0, 건너뜀 5, 실패 없음"
+        );
+        assert_eq!(setup.read("transaction.jsonl"), trades);
     }
 }

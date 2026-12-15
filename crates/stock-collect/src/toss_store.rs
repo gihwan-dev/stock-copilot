@@ -10,6 +10,14 @@ use serde_json::Value;
 use crate::toss_records::{OutFile, WriteMode, key_of};
 
 const STATE_FILE: &str = "state.json";
+const LABEL_FILE: &str = "accounts.json";
+const LABEL_VERSION: u32 = 1;
+const LABELLED_FILES: [OutFile; 4] = [
+    OutFile::CurrentHoldings,
+    OutFile::HoldingSnapshot,
+    OutFile::Account,
+    OutFile::Transaction,
+];
 const STATE_VERSION: u32 = 1;
 const DIR_MODE: u32 = 0o700;
 const FILE_MODE: u32 = 0o600;
@@ -254,5 +262,121 @@ impl Store {
         };
         let text = serde_json::to_string(&document).map_err(|_error| StoreFailure)?;
         write_atomic(&self.dir.join(STATE_FILE), text.as_bytes())
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct LabelEntry {
+    seq: i64,
+    number: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct LabelDocument {
+    version: u32,
+    accounts: Vec<LabelEntry>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum LabelFailure {
+    Lost,
+    Storage,
+}
+
+#[derive(Debug)]
+pub(crate) struct LabelBook {
+    dir: PathBuf,
+    numbers: BTreeMap<i64, u32>,
+}
+
+fn label_numbers(text: &str) -> Option<BTreeMap<i64, u32>> {
+    let document = serde_json::from_str::<LabelDocument>(text)
+        .ok()
+        .filter(|document| document.version == LABEL_VERSION)?;
+    let mut numbers = BTreeMap::new();
+    let mut used = BTreeSet::new();
+    for entry in document.accounts {
+        if entry.number == 0
+            || !used.insert(entry.number)
+            || numbers.insert(entry.seq, entry.number).is_some()
+        {
+            return None;
+        }
+    }
+    Some(numbers)
+}
+
+fn unlabelled_outputs(dir: &Path) -> Result<(), LabelFailure> {
+    for file in LABELLED_FILES {
+        match length(&dir.join(file.file_name())) {
+            Ok(0) => {}
+            Ok(_) => return Err(LabelFailure::Lost),
+            Err(_) => return Err(LabelFailure::Storage),
+        }
+    }
+    Ok(())
+}
+
+impl LabelBook {
+    pub(crate) fn open(dir: &Path) -> Result<Self, LabelFailure> {
+        let numbers = match fs::read_to_string(dir.join(LABEL_FILE)) {
+            Ok(text) => label_numbers(&text).ok_or(LabelFailure::Lost)?,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                unlabelled_outputs(dir)?;
+                BTreeMap::new()
+            }
+            Err(_) => return Err(LabelFailure::Storage),
+        };
+        Ok(Self {
+            dir: dir.to_path_buf(),
+            numbers,
+        })
+    }
+
+    pub(crate) fn labels(&mut self, seqs: &[i64]) -> Result<Vec<String>, LabelFailure> {
+        let mut next = self
+            .numbers
+            .values()
+            .max()
+            .copied()
+            .map_or(Some(1), |last| last.checked_add(1))
+            .ok_or(LabelFailure::Storage)?;
+        let mut fresh: Vec<i64> = seqs
+            .iter()
+            .copied()
+            .filter(|seq| !self.numbers.contains_key(seq))
+            .collect();
+        fresh.sort_unstable();
+        fresh.dedup();
+        if !fresh.is_empty() {
+            for seq in fresh {
+                let _previous = self.numbers.insert(seq, next);
+                next = next.checked_add(1).ok_or(LabelFailure::Storage)?;
+            }
+            let document = LabelDocument {
+                version: LABEL_VERSION,
+                accounts: self
+                    .numbers
+                    .iter()
+                    .map(|(seq, number)| LabelEntry {
+                        seq: *seq,
+                        number: *number,
+                    })
+                    .collect(),
+            };
+            let text = serde_json::to_string(&document).map_err(|_error| LabelFailure::Storage)?;
+            write_atomic(&self.dir.join(LABEL_FILE), text.as_bytes())
+                .map_err(|_error| LabelFailure::Storage)?;
+        }
+        seqs.iter()
+            .map(|seq| {
+                self.numbers
+                    .get(seq)
+                    .map(|number| format!("계좌 {number}"))
+                    .ok_or(LabelFailure::Storage)
+            })
+            .collect()
     }
 }

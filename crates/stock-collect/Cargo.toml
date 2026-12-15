@@ -15,6 +15,7 @@ tokio = { version = "=1.54.1", default-features = false, features = ["rt", "time
 
 [dev-dependencies]
 testkit = { path = "../testkit" }
+toss-smoke = { path = "../toss-smoke" }
 
 [lints]
 workspace = true
