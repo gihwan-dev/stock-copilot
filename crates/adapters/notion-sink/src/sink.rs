@@ -45,8 +45,29 @@ impl NotionPageId {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NotionPages {
-    pub data: NotionPageId,
-    pub test: NotionPageId,
+    data: NotionPageId,
+    test: NotionPageId,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PagesError {
+    SamePage,
+}
+
+impl NotionPages {
+    pub fn try_new(data: NotionPageId, test: NotionPageId) -> Result<Self, PagesError> {
+        if data == test {
+            return Err(PagesError::SamePage);
+        }
+        Ok(Self { data, test })
+    }
+
+    const fn page(&self, target: SinkTarget) -> &NotionPageId {
+        match target {
+            SinkTarget::Data => &self.data,
+            SinkTarget::Test => &self.test,
+        }
+    }
 }
 
 pub struct NotionSink {
@@ -74,10 +95,7 @@ impl NotionSink {
     }
 
     const fn page(&self, target: SinkTarget) -> &NotionPageId {
-        match target {
-            SinkTarget::Data => &self.pages.data,
-            SinkTarget::Test => &self.pages.test,
-        }
+        self.pages.page(target)
     }
 }
 

@@ -199,6 +199,28 @@ impl FakeNotion {
         }
     }
 
+    #[must_use]
+    pub fn databases(&self, parent: &str, title: &str) -> Vec<(String, FakeTrash)> {
+        locked(&self.state)
+            .databases
+            .iter()
+            .filter(|database| database.parent == parent && database.title == title)
+            .map(|database| (database.id.clone(), database.trashed))
+            .collect()
+    }
+
+    pub fn insert_database_row(&self, database_id: &str, properties: &Value) {
+        let mut state = locked(&self.state);
+        let source = state
+            .databases
+            .iter()
+            .find(|database| database.id == database_id)
+            .map(|database| database.source.clone());
+        if let Some(found) = source {
+            state.insert_row(&found, properties);
+        }
+    }
+
     pub fn set_query_lag(&self, queries: u32) {
         let mut state = locked(&self.state);
         state.query_lag = queries;
@@ -229,7 +251,7 @@ impl FakeNotion {
         locked(&self.state)
             .databases
             .iter()
-            .filter(|database| database.parent == parent)
+            .filter(|database| database.parent == parent && database.trashed == FakeTrash::Active)
             .map(|database| database.title.clone())
             .collect()
     }

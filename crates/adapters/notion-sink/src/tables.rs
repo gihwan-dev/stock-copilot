@@ -1,5 +1,4 @@
 use std::collections::BTreeMap;
-use std::collections::btree_map::Entry;
 
 use application::{SinkFailure, SinkTable};
 use serde_json::{Value, json};
@@ -18,26 +17,39 @@ fn listed_table(block: &Value) -> Option<SinkTable> {
         .find(|table| table.to_string() == title)
 }
 
-fn absorb_tables(found: &mut Directory, listing: &Value) -> Result<(), SinkFailure> {
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+struct Candidate {
+    created_time: Option<String>,
+    order: usize,
+    id: String,
+}
+
+type Candidates = BTreeMap<SinkTable, Vec<Candidate>>;
+
+fn absorb_tables(found: &mut Candidates, listing: &Value) -> Result<(), SinkFailure> {
     for block in results(listing)? {
         let Some(table) = listed_table(block) else {
             continue;
         };
-        match found.entry(table) {
-            Entry::Vacant(slot) => {
-                slot.insert(notion_id(block, "/id")?);
-            }
-            Entry::Occupied(_taken) => return Err(SinkFailure::DuplicateTables),
-        }
+        let order = found.values().map(Vec::len).sum();
+        let candidate = Candidate {
+            created_time: block
+                .get("created_time")
+                .and_then(Value::as_str)
+                .map(String::from),
+            order,
+            id: notion_id(block, "/id")?,
+        };
+        found.entry(table).or_default().push(candidate);
     }
     Ok(())
 }
 
-pub(crate) async fn directory(
+async fn listed_candidates(
     http: &NotionHttp,
     page: &NotionPageId,
-) -> Result<Directory, SinkFailure> {
-    let mut found = Directory::new();
+) -> Result<Candidates, SinkFailure> {
+    let mut found = Candidates::new();
     let mut pager = Pager::default();
     let mut cursor: Option<String> = None;
     loop {
@@ -53,6 +65,47 @@ pub(crate) async fn directory(
             return Ok(found);
         }
     }
+}
+
+async fn discard_empty_duplicate(http: &NotionHttp, database_id: &str) -> Result<(), SinkFailure> {
+    let source = data_source(http, database_id).await?;
+    let query = http.url(&format!("/v1/data_sources/{source}/query"))?;
+    let listing = http
+        .call(Verb::Post, &query, Some(&json!({ "page_size": 1_u8 })))
+        .await?;
+    if !results(&listing)?.is_empty() {
+        return Err(SinkFailure::DuplicateTables);
+    }
+    let url = http.url(&format!("/v1/databases/{database_id}"))?;
+    http.call(Verb::Patch, &url, Some(&json!({ "in_trash": true })))
+        .await
+        .map(|_trashed| ())
+}
+
+pub(crate) async fn directory(
+    http: &NotionHttp,
+    page: &NotionPageId,
+) -> Result<Directory, SinkFailure> {
+    let mut found = Directory::new();
+    for (table, mut candidates) in listed_candidates(http, page).await? {
+        candidates.sort_by(|left, right| {
+            let left_time = (left.created_time.is_none(), &left.created_time);
+            let right_time = (right.created_time.is_none(), &right.created_time);
+            left_time
+                .cmp(&right_time)
+                .then(left.order.cmp(&right.order))
+                .then(left.id.cmp(&right.id))
+        });
+        let mut ranked = candidates.into_iter();
+        let Some(keeper) = ranked.next() else {
+            continue;
+        };
+        for extra in ranked {
+            discard_empty_duplicate(http, &extra.id).await?;
+        }
+        found.insert(table, keeper.id);
+    }
+    Ok(found)
 }
 
 pub(crate) async fn data_source(

@@ -42,6 +42,8 @@ pub(crate) struct FakeDatabase {
     pub(crate) title: String,
     pub(crate) source: String,
     pub(crate) schema: Value,
+    pub(crate) created_time: String,
+    pub(crate) trashed: FakeTrash,
 }
 
 #[derive(Debug)]
@@ -248,7 +250,7 @@ impl FakeState {
             "id": database.id,
             "title": [{ "type": "text", "text": { "content": database.title }, "plain_text": database.title }],
             "parent": { "type": "page_id", "page_id": database.parent },
-            "in_trash": false,
+            "in_trash": database.trashed == FakeTrash::Trashed,
             "data_sources": [{ "id": database.source, "name": database.title }],
         })
     }
@@ -259,12 +261,15 @@ impl FakeState {
         title: &str,
         schema: Value,
     ) -> FakeDatabase {
+        let id = self.next_id();
         let database = FakeDatabase {
-            id: self.next_id(),
+            id,
             parent: String::from(parent),
             title: String::from(title),
             source: self.next_id(),
             schema,
+            created_time: created_time(self.counter),
+            trashed: FakeTrash::Active,
         };
         self.databases.push(database.clone());
         database
@@ -277,11 +282,12 @@ impl FakeState {
         let blocks: Vec<Value> = self
             .databases
             .iter()
-            .filter(|database| database.parent == page)
+            .filter(|database| database.parent == page && database.trashed == FakeTrash::Active)
             .map(|database| {
                 json!({
                     "object": "block",
                     "id": database.id,
+                    "created_time": database.created_time,
                     "type": "child_database",
                     "child_database": { "title": database.title },
                 })
@@ -422,6 +428,17 @@ impl FakeState {
         Reply::ok(Self::page_json(row))
     }
 
+    fn patch_database(&mut self, id: &str, body: &Value) -> Reply {
+        let Some(database) = self.databases.iter_mut().find(|database| database.id == id) else {
+            return Reply::error(404, "object_not_found");
+        };
+        if body.get("in_trash").and_then(Value::as_bool) == Some(true) {
+            database.trashed = FakeTrash::Trashed;
+        }
+        let reply = Self::database_json(database);
+        Reply::ok(reply)
+    }
+
     pub(crate) fn duplicate_row(&mut self, source: &str, key: &str) {
         let Some(original) = self
             .rows
@@ -520,6 +537,7 @@ impl FakeState {
             ("POST", ["v1", "data_sources", source, "query"]) => self.query(source, body),
             ("POST", ["v1", "pages"]) => self.create_page(body),
             ("PATCH", ["v1", "pages", id]) => self.patch_page(id, body),
+            ("PATCH", ["v1", "databases", id]) => self.patch_database(id, body),
             _ => Reply::error(400, "invalid_request_url"),
         }
     }

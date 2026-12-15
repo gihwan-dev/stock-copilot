@@ -95,8 +95,9 @@ pub fn parse_config(contents: &str) -> Result<NotionPages, ConfigError> {
         }
     }
     match (data_slot, test_slot) {
-        (Some(data), Some(test)) if data == test => Err(ConfigError::SamePage),
-        (Some(data), Some(test)) => Ok(NotionPages { data, test }),
+        (Some(data), Some(test)) => {
+            NotionPages::try_new(data, test).map_err(|_error| ConfigError::SamePage)
+        }
         (Some(_) | None, Some(_) | None) => Err(ConfigError::MissingPage),
     }
 }

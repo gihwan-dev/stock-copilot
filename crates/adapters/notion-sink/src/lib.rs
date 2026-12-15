@@ -19,5 +19,5 @@ pub use http::{
 pub use pace::{PaceClock, REQUEST_INTERVAL, RequestPacer};
 pub use properties::{MAX_SELECT_CHARS, MAX_SIGNIFICANT_DIGITS, MAX_TEXT_CHARS};
 pub use schema::{KEY_PROPERTY, column_names};
-pub use sink::{NotionPageId, NotionPages, NotionSink, PageIdError};
+pub use sink::{NotionPageId, NotionPages, NotionSink, PageIdError, PagesError};
 pub use wire::MAX_LIST_PAGES;
