@@ -5,9 +5,10 @@ mod tests {
     use std::task::{Context, Poll, Waker};
 
     use application::{
-        AccountLabel, BatchError, Clock, CollectBatch, CollectRecord, CollectSink, CurrentHoldings,
-        LoadReport, PreparedTables, RecordInstant, RowCount, RunLogged, RunOutcome, RunRecord,
-        SinkFailure, SinkTable, SinkTarget, TableCounts, TableLoad, TableWriteMode, load_collected,
+        AccountLabel, AccountLabelError, BatchError, Clock, CollectBatch, CollectRecord,
+        CollectSink, CurrentHoldings, LoadReport, PreparedTables, RecordInstant, RowCount,
+        RunLogged, RunOutcome, RunRecord, SinkFailure, SinkTable, SinkTarget, TableCounts,
+        TableLoad, TableWriteMode, load_collected,
     };
     use domain::{Nanosecond, OffsetSeconds, Timestamp, UnixSeconds};
 
@@ -178,9 +179,52 @@ mod tests {
     fn holdings(account: &str) -> CollectRecord {
         CollectRecord::CurrentHoldings(CurrentHoldings {
             as_of: RecordInstant::new(String::from("2026-12-15T15:40:00+09:00")),
-            account: AccountLabel::new(String::from(account)),
+            account: AccountLabel::try_new(String::from(account)).expect("label"),
             holdings: Vec::new(),
         })
+    }
+
+    #[test]
+    fn account_labels_reject_account_number_shapes_and_reserved_separators() {
+        for refused in [
+            "9876-5432-1010",
+            "9876 5432 1010",
+            "98765-43210",
+            "123.456",
+            "12/34_56",
+            "계좌 123456",
+            "１２３４５６",
+            "a1b2c3d4e5f6",
+        ] {
+            assert_eq!(
+                AccountLabel::try_new(String::from(refused)),
+                Err(AccountLabelError::AccountNumberLike),
+                "{refused}"
+            );
+        }
+        for refused in ["계좌,1", "계좌|1"] {
+            assert_eq!(
+                AccountLabel::try_new(String::from(refused)),
+                Err(AccountLabelError::ReservedSeparator),
+                "{refused}"
+            );
+        }
+        assert_eq!(
+            AccountLabel::try_new(String::from("  ")),
+            Err(AccountLabelError::Empty)
+        );
+        assert_eq!(
+            AccountLabel::try_new("가".repeat(101)),
+            Err(AccountLabelError::TooLong)
+        );
+        for accepted in ["계좌 1", "연금 2024", "ISA-12345"] {
+            assert_eq!(
+                AccountLabel::try_new(String::from(accepted))
+                    .expect(accepted)
+                    .as_str(),
+                accepted
+            );
+        }
     }
 
     #[test]

@@ -182,6 +182,7 @@ pub struct TableCounts {
     pub skipped: RowCount,
     pub failed: RowCount,
     pub archived: RowCount,
+    pub deduplicated: RowCount,
 }
 
 impl TableCounts {
@@ -193,6 +194,7 @@ impl TableCounts {
             skipped: self.skipped.plus(other.skipped),
             failed: self.failed.plus(other.failed),
             archived: self.archived.plus(other.archived),
+            deduplicated: self.deduplicated.plus(other.deduplicated),
         }
     }
 }
@@ -242,6 +244,8 @@ pub enum SinkFailure {
     Unreachable,
     Rejected,
     InvalidResponse,
+    DuplicateTables,
+    InvalidRecord,
 }
 
 impl fmt::Display for SinkFailure {
@@ -261,6 +265,10 @@ impl fmt::Display for SinkFailure {
             Self::Unreachable => "노션 서버에 연결하지 못했습니다.",
             Self::Rejected => "노션이 요청을 거절했습니다.",
             Self::InvalidResponse => "노션 응답을 해석하지 못했습니다.",
+            Self::DuplicateTables => {
+                "같은 제목의 노션 DB가 둘 이상 있습니다. 하나만 남기고 다시 실행하세요."
+            }
+            Self::InvalidRecord => "기록 값을 노션 속성으로 바꾸지 못했습니다.",
         })
     }
 }

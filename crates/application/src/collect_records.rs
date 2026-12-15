@@ -18,10 +18,41 @@ impl RecordText {
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub struct AccountLabel(String);
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AccountLabelError {
+    Empty,
+    TooLong,
+    ReservedSeparator,
+    AccountNumberLike,
+}
+
+impl fmt::Display for AccountLabelError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Empty => "빈 계좌 이름",
+            Self::TooLong => "계좌 이름이 100자를 넘음",
+            Self::ReservedSeparator => "계좌 이름에 쉼표(,)나 세로 막대(|)를 쓸 수 없음",
+            Self::AccountNumberLike => "계좌번호로 보이는 숫자(구분자를 빼고 숫자 6개 이상)",
+        })
+    }
+}
+
 impl AccountLabel {
-    #[must_use]
-    pub const fn new(value: String) -> Self {
-        Self(value)
+    pub fn try_new(value: String) -> Result<Self, AccountLabelError> {
+        if value.trim().is_empty() {
+            return Err(AccountLabelError::Empty);
+        }
+        if value.chars().count() > 100 {
+            return Err(AccountLabelError::TooLong);
+        }
+        if value.contains([',', '|']) {
+            return Err(AccountLabelError::ReservedSeparator);
+        }
+        let digits = value.chars().filter(|letter| letter.is_numeric()).count();
+        if digits >= 6 {
+            return Err(AccountLabelError::AccountNumberLike);
+        }
+        Ok(Self(value))
     }
 
     #[must_use]

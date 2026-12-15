@@ -861,9 +861,9 @@ pub use journal_daily_review::{
 };
 mod collect_records;
 pub use collect_records::{
-    AccountLabel, AccountSummary, CollectRecord, CurrentHoldings, DailyPrice, DecimalText,
-    DisclosureItem, HoldingLine, HoldingSnapshot, MarketCode, NewsItem, RecordDate, RecordInstant,
-    RecordText, RecordUrl, TradeExecution, TradeSide,
+    AccountLabel, AccountLabelError, AccountSummary, CollectRecord, CurrentHoldings, DailyPrice,
+    DecimalText, DisclosureItem, HoldingLine, HoldingSnapshot, MarketCode, NewsItem, RecordDate,
+    RecordInstant, RecordText, RecordUrl, TradeExecution, TradeSide,
 };
 mod collect_sink;
 pub use collect_sink::{
