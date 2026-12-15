@@ -4,7 +4,7 @@ mod tests {
     use std::future::Future;
     use std::path::{Path, PathBuf};
     use std::pin::Pin;
-    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::atomic::{AtomicI64, AtomicUsize, Ordering};
     use std::sync::{Arc, RwLock};
     use std::time::Duration;
 
@@ -80,12 +80,16 @@ mod tests {
         }
     }
 
-    struct FixedClock;
+    #[derive(Default)]
+    struct TickingClock {
+        reads: AtomicI64,
+    }
 
-    impl WallClock for FixedClock {
+    impl WallClock for TickingClock {
         fn read(&self) -> Result<Timestamp, ClockUnavailable> {
+            let tick = self.reads.fetch_add(1, Ordering::SeqCst);
             Timestamp::from_parts(
-                UnixSeconds::new(1_797_292_800),
+                UnixSeconds::new(1_797_292_800_i64.saturating_add(tick)),
                 Nanosecond::new(0),
                 OffsetSeconds::new(32_400),
             )
@@ -170,7 +174,7 @@ mod tests {
             port: fake.port(),
             home: scratch.0.clone(),
             built: AtomicUsize::new(0),
-            clock: Arc::new(FixedClock),
+            clock: Arc::new(TickingClock::default()),
         };
         Setup {
             fake,
@@ -423,6 +427,37 @@ mod tests {
         );
         assert_eq!(used.exit, CollectExit::Success, "{}", used.stderr);
         assert_eq!(setup.fake.database_titles(DATA_PAGE).len(), 8);
+    }
+
+    #[test]
+    fn the_data_and_test_pages_must_differ() {
+        let setup = setup("same-page");
+        let hyphenated = String::from("BBBBBBBB-BBBB-BBBB-BBBB-BBBBBBBB0002");
+        for (name, test_page) in [("same", TEST_PAGE), ("spelled", hyphenated.as_str())] {
+            let contents =
+                format!("[notion]\ndata_page = \"{TEST_PAGE}\"\ntest_page = \"{test_page}\"\n");
+            let path = setup.scratch.write(&format!("{name}.toml"), &contents);
+            for target in ["data", "test"] {
+                let outcome = execute(
+                    &setup,
+                    &[
+                        "notion-init",
+                        "--target",
+                        target,
+                        "--config",
+                        path_text(&path),
+                    ],
+                    Some(TOKEN),
+                );
+                assert_eq!(outcome.exit, CollectExit::ConfigInvalid, "{name} {target}");
+                assert!(
+                    outcome.stderr.contains("서로 다른 노션 페이지"),
+                    "{}",
+                    outcome.stderr
+                );
+            }
+        }
+        assert_eq!(setup.fake.requests().len(), 0);
     }
 
     #[test]

@@ -12,6 +12,7 @@ pub enum ConfigError {
     DuplicateKey,
     MissingPage,
     InvalidPageId,
+    SamePage,
 }
 
 impl fmt::Display for ConfigError {
@@ -24,6 +25,7 @@ impl fmt::Display for ConfigError {
             Self::DuplicateKey => "설정 파일에 같은 항목이 두 번 있습니다.",
             Self::MissingPage => "설정 파일에 data_page와 test_page가 모두 있어야 합니다.",
             Self::InvalidPageId => "노션 페이지 ID는 32자리 16진수(하이픈 허용)여야 합니다.",
+            Self::SamePage => "data_page와 test_page는 서로 다른 노션 페이지여야 합니다.",
         })
     }
 }
@@ -93,6 +95,7 @@ pub fn parse_config(contents: &str) -> Result<NotionPages, ConfigError> {
         }
     }
     match (data_slot, test_slot) {
+        (Some(data), Some(test)) if data == test => Err(ConfigError::SamePage),
         (Some(data), Some(test)) => Ok(NotionPages { data, test }),
         (Some(_) | None, Some(_) | None) => Err(ConfigError::MissingPage),
     }
