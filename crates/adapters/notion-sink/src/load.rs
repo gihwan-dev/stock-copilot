@@ -53,11 +53,11 @@ fn stale_pages(
     account: &AccountLabel,
     kept: &BTreeSet<String>,
 ) -> Vec<String> {
+    let prefix = format!("{}|", account.as_str());
     existing
         .iter()
-        .filter(|(key, _pages)| !kept.contains(*key))
+        .filter(|(key, _pages)| key.starts_with(&prefix) && !kept.contains(*key))
         .flat_map(|(_key, pages)| pages.iter())
-        .filter(|page| page.account.as_deref() == Some(account.as_str()))
         .map(|page| page.page_id.clone())
         .collect()
 }
@@ -109,7 +109,6 @@ async fn upsert(
             counts.added = counts.added.plus_one();
             let created = ExistingRow {
                 page_id,
-                account: None,
                 created_time: None,
             };
             pages.insert(row.key, vec![created]);
@@ -127,19 +126,35 @@ async fn archive(http: &NotionHttp, page_ids: Vec<String>, counts: &mut TableCou
     }
 }
 
+fn split_holdings<'batch>(
+    records: &[&'batch CollectRecord],
+    counts: &mut TableCounts,
+) -> Vec<&'batch CurrentHoldings> {
+    let mut holdings = Vec::new();
+    for record in records {
+        if let CollectRecord::CurrentHoldings(current) = record {
+            holdings.push(current);
+        } else {
+            counts.failed = counts.failed.plus(RowCount::new(record_rows(record).len()));
+        }
+    }
+    holdings
+}
+
 async fn overwrite(
     http: &NotionHttp,
     source: &str,
     existing: Existing,
-    records: &[&CollectRecord],
+    records: &[&CurrentHoldings],
 ) -> TableCounts {
     let mut counts = TableCounts::default();
     let mut pages = existing.clone();
-    for record in records {
-        let CollectRecord::CurrentHoldings(holdings) = record else {
-            continue;
-        };
-        for built in record_rows(record) {
+    for holdings in records {
+        let rows = holdings
+            .holdings
+            .iter()
+            .map(|line| current_holding_row(&holdings.account, holdings.as_of.as_str(), line));
+        for built in rows {
             match built {
                 Ok(row) => upsert(http, source, &mut pages, row, &mut counts).await,
                 Err(_error) => add_failed(&mut counts),
@@ -164,7 +179,10 @@ async fn fill(
     let unique = deduplicate(http, existing, &mut counts).await;
     let written = match table.write_mode() {
         TableWriteMode::AppendOnly => append(http, source, &unique, records).await,
-        TableWriteMode::Overwrite => overwrite(http, source, unique, records).await,
+        TableWriteMode::Overwrite => {
+            let holdings = split_holdings(records, &mut counts);
+            overwrite(http, source, unique, &holdings).await
+        }
     };
     counts.plus(written)
 }
@@ -192,5 +210,32 @@ pub(crate) async fn load_table(
             }),
             ..TableCounts::default()
         },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use application::{
+        CollectRecord, NewsItem, RecordInstant, RecordText, RecordUrl, RowCount, TableCounts,
+    };
+
+    use super::split_holdings;
+
+    #[test]
+    fn records_that_cannot_be_overwritten_count_as_failed() {
+        let text = |value: &str| RecordText::try_new(String::from(value)).expect("text");
+        let news = CollectRecord::News(NewsItem {
+            source: text("연합뉴스"),
+            id: text("n1"),
+            published_at: RecordInstant::try_new(String::from("2026-12-15T09:00:00Z"))
+                .expect("instant"),
+            title: text("제목"),
+            url: RecordUrl::try_new(String::from("https://news.example/n1")).expect("url"),
+            symbols: Vec::new(),
+        });
+        let mut counts = TableCounts::default();
+        let holdings = split_holdings(&[&news], &mut counts);
+        assert_eq!(holdings.len(), 0);
+        assert_eq!(counts.failed, RowCount::new(1));
     }
 }

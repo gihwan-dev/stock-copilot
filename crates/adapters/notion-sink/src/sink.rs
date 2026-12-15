@@ -4,14 +4,14 @@ use std::sync::Arc;
 
 use application::{
     CollectBatch, CollectRecord, CollectSink, LoadReport, PreparedTables, RowCount, RunLogged,
-    RunRecord, SinkFailure, SinkTable, SinkTarget, TableLoad,
+    RunRecord, SinkFailure, SinkTable, SinkTarget, TableCounts, TableLoad,
 };
 
 use crate::endpoint::NotionEndpoint;
 use crate::http::{BuildError, NotionHttp, NotionToken};
 use crate::load::load_table;
 use crate::pace::{PaceClock, RequestPacer};
-use crate::pages::create_row;
+use crate::pages::{create_row, deduplicate, existing};
 use crate::run_log::run_row;
 use crate::tables::{create_table, data_source, directory};
 
@@ -138,6 +138,11 @@ impl CollectSink for NotionSink {
             .get(&SinkTable::RunLog)
             .ok_or(SinkFailure::TablesMissing)?;
         let source = data_source(&self.http, database_id).await?;
+        let found = existing(&self.http, &source).await?;
+        let unique = deduplicate(&self.http, found, &mut TableCounts::default()).await;
+        if unique.contains_key(&row.key) {
+            return Ok(RunLogged);
+        }
         create_row(&self.http, &source, &row)
             .await
             .map(|_page| RunLogged)

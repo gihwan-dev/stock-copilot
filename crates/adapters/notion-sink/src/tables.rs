@@ -84,13 +84,13 @@ pub(crate) async fn create_table(
     });
     let mut attempt: u32 = 0;
     loop {
-        let failure = match http.create("/v1/databases", &body).await {
+        let (failure, wait) = match http.create("/v1/databases", &body).await {
             Ok(created) => return confirm_created(http, &created).await,
             Err(CallError::Definite(failure)) => return Err(failure),
-            Err(CallError::Uncertain(failure)) => failure,
+            Err(CallError::Uncertain(failure, wait)) => (failure, wait),
         };
         attempt = attempt.saturating_add(1);
-        http.back_off(attempt).await;
+        http.back_off(attempt, wait).await;
         if directory(http, page).await?.contains_key(&table) {
             return Ok(());
         }

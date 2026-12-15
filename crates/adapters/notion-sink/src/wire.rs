@@ -3,7 +3,7 @@ use std::collections::BTreeSet;
 use application::SinkFailure;
 use serde_json::Value;
 
-use crate::schema::{ACCOUNT_PROPERTY, KEY_PROPERTY};
+use crate::schema::KEY_PROPERTY;
 
 pub(crate) fn notion_id(value: &Value, pointer: &str) -> Result<String, SinkFailure> {
     let text = value
@@ -85,7 +85,6 @@ fn plain_text(items: &Value) -> Option<String> {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ExistingRow {
     pub(crate) page_id: String,
-    pub(crate) account: Option<String>,
     pub(crate) created_time: Option<String>,
 }
 
@@ -101,11 +100,6 @@ pub(crate) fn existing_row(page: &Value) -> Result<Option<(String, ExistingRow)>
     else {
         return Ok(None);
     };
-    let account = properties
-        .get(ACCOUNT_PROPERTY)
-        .and_then(|property| property.pointer("/select/name"))
-        .and_then(Value::as_str)
-        .map(String::from);
     let created_time = page
         .get("created_time")
         .and_then(Value::as_str)
@@ -114,7 +108,6 @@ pub(crate) fn existing_row(page: &Value) -> Result<Option<(String, ExistingRow)>
         key,
         ExistingRow {
             page_id,
-            account,
             created_time,
         },
     )))

@@ -99,13 +99,13 @@ enum Attempt {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum CallError {
     Definite(SinkFailure),
-    Uncertain(SinkFailure),
+    Uncertain(SinkFailure, Option<Duration>),
 }
 
 impl CallError {
     pub(crate) const fn failure(self) -> SinkFailure {
         match self {
-            Self::Definite(failure) | Self::Uncertain(failure) => failure,
+            Self::Definite(failure) | Self::Uncertain(failure, _) => failure,
         }
     }
 }
@@ -237,9 +237,9 @@ impl NotionHttp {
             .await
     }
 
-    pub(crate) async fn back_off(&self, attempt: u32) {
+    pub(crate) async fn back_off(&self, attempt: u32, wait: Option<Duration>) {
         self.pacer
-            .pause(SERVER_BACKOFF.saturating_mul(attempt))
+            .pause(wait.unwrap_or_else(|| SERVER_BACKOFF.saturating_mul(attempt)))
             .await;
     }
 }
@@ -258,7 +258,7 @@ struct Retries {
 impl Retries {
     fn trouble(&mut self, failure: SinkFailure) -> Step {
         match self.mode {
-            RetryMode::Once => Step::Finish(Err(CallError::Uncertain(failure))),
+            RetryMode::Once => Step::Finish(Err(CallError::Uncertain(failure, None))),
             RetryMode::Repeat if self.troubled >= SERVER_RETRIES => {
                 Step::Finish(Err(CallError::Definite(failure)))
             }
@@ -273,6 +273,9 @@ impl Retries {
         match attempt {
             Attempt::Done(value) => Step::Finish(Ok(value)),
             Attempt::Failed(failure) => Step::Finish(Err(CallError::Definite(failure))),
+            Attempt::RetryAfter(span) if self.mode == RetryMode::Once => Step::Finish(Err(
+                CallError::Uncertain(SinkFailure::RateLimited, Some(span)),
+            )),
             Attempt::RetryAfter(_) if self.limited >= RATE_LIMIT_RETRIES => {
                 Step::Finish(Err(CallError::Definite(SinkFailure::RateLimited)))
             }

@@ -103,13 +103,13 @@ pub(crate) async fn create_row(
     });
     let mut attempt: u32 = 0;
     loop {
-        let failure = match http.create("/v1/pages", &body).await {
+        let (failure, wait) = match http.create("/v1/pages", &body).await {
             Ok(created) => return notion_id(&created, "/id"),
             Err(CallError::Definite(failure)) => return Err(failure),
-            Err(CallError::Uncertain(failure)) => failure,
+            Err(CallError::Uncertain(failure, wait)) => (failure, wait),
         };
         attempt = attempt.saturating_add(1);
-        http.back_off(attempt).await;
+        http.back_off(attempt, wait).await;
         if let Some(page_id) = find_row(http, source, &row.key).await? {
             return Ok(page_id);
         }
