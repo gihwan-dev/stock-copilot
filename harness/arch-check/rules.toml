@@ -7,6 +7,7 @@ broker-toss-schema = []
 broker-toss = ["broker-toss-schema", "application", "domain"]
 broker-toss-trade = ["broker-toss", "broker-toss-schema", "order-execution", "application", "domain"]
 sources = ["application", "domain", "opendart-tls"]
+notion-sink = ["application", "domain"]
 opendart-tls = []
 ai-claude-code = ["application", "domain"]
 ai-codex = ["application", "domain"]
@@ -38,7 +39,7 @@ src-tauri = [
 ]
 e2e-app = ["src-tauri", "testkit", "testkit-ports", "trade-fakes"]
 toss-smoke = ["broker-toss", "application", "domain"]
-stock-collect = ["application"]
+stock-collect = ["application", "domain", "notion-sink"]
 xtask = []
 
 [dev-edges]
@@ -50,7 +51,7 @@ domain = ["testkit"]
 application = ["testkit"]
 src-tauri = ["testkit", "testkit-ports", "trade-fakes"]
 order-execution = ["testkit", "testkit-ports"]
-stock-collect = ["broker-toss", "domain"]
+stock-collect = ["broker-toss", "domain", "testkit"]
 xtask = []
 
 [[restricted]]
@@ -182,7 +183,7 @@ allowed-in = ["platform-macos"]
 
 [[external-location]]
 crates = ["reqwest"]
-allowed-in = ["broker-toss", "broker-toss-trade", "sources"]
+allowed-in = ["broker-toss", "broker-toss-trade", "sources", "notion-sink"]
 
 [[external-location]]
 crates = [
@@ -269,7 +270,7 @@ through = "tokio-native-tls"
 reason = "ADR 0213: opendart.fss.or.kr 고정 클라이언트의 tokio-native-tls 경로로 들어오는 tokio(net)의 socket2. 절차 매크로(syn, proc-macro2)는 위 tokio-native-tls 예외가 덮는다. 소켓은 이 crate의 TcpStream 한 곳에서만 연다"
 
 [[external-location-exception]]
-crates = ["broker-toss", "broker-toss-trade", "sources"]
+crates = ["broker-toss", "broker-toss-trade", "sources", "notion-sink"]
 externals = [
     "hyper",
     "hyper-util",
@@ -288,7 +289,7 @@ externals = [
     "proc-macro2",
 ]
 through = "reqwest"
-reason = "HTTP 세 crate의 전송·TLS는 reqwest 경유만 허용한다. security-framework는 macOS 플랫폼 검증, syn/proc-macro2는 전체 대상 JNI 및 기능 통합의 절차 매크로 경로다 (T-18, architecture 3.2)"
+reason = "HTTP crate(broker-toss·broker-toss-trade·sources, ADR 0272 notion-sink)의 전송·TLS는 reqwest 경유만 허용한다. security-framework는 macOS 플랫폼 검증, syn/proc-macro2는 전체 대상 JNI 및 기능 통합의 절차 매크로 경로다 (T-18, architecture 3.2)"
 
 [[external-location-exception]]
 crates = ["src-tauri"]
@@ -380,6 +381,24 @@ externals = ["reqwest", "hyper", "hyper-util", "socket2", "hyper-rustls", "rustl
 through = "tauri-plugin-notification"
 reason = "U-14(docs/adr/fin-gaps-decisions.md): macOS 알림 공식 플러그인 tauri-plugin-notification =2.8.1이 tauri·tauri-plugin에 의존해 위의 tauri 예외와 같은 전이 crate가 보이고, Linux 대상 zbus가 socket2·절차 매크로를 들인다. 플러그인은 알림 센터에만 쓰고 HTTP를 열지 않는다"
 
+[[external-location-exception]]
+crates = ["notion-sink", "stock-collect"]
+externals = ["socket2", "syn", "proc-macro2"]
+through = "tokio"
+reason = "ADR 0272: 노션 적재의 요청 간격 대기(sync)와 수집 CLI의 단일 스레드 실행기(rt·time)용 tokio의 작업 공간 기능 통합 전이 경로(tokio(net)의 socket2, tokio-macros·serde_derive의 절차 매크로). 소켓은 reqwest 경유로만 연다"
+
+[[external-location-exception]]
+crates = ["notion-sink", "stock-collect"]
+externals = ["syn", "proc-macro2"]
+through = "serde_json"
+reason = "ADR 0272: serde_json → serde(derive) → serde_derive의 절차 매크로 의존. 노션 요청·응답 본문과 수집 기록 JSONL을 읽고 쓰는 데 쓴다"
+
+[[external-location-exception]]
+crates = ["stock-collect"]
+externals = ["syn", "proc-macro2"]
+through = "serde"
+reason = "ADR 0272: serde의 derive 기능(serde_derive)이 절차 매크로로 syn, proc-macro2를 쓴다. 수집 기록 JSONL 한 줄을 deny_unknown_fields로 읽는 데 쓴다"
+
 [[external-allowlist]]
 crate = "domain"
 allowed = ["rust_decimal", "time"]
@@ -470,11 +489,15 @@ allowed-files = ["crates/adapters/broker-toss/src/token.rs", "crates/adapters/br
 crate = "sources"
 allowed-files = []
 
+[[source.http-write]]
+crate = "notion-sink"
+allowed-files = ["crates/adapters/notion-sink/src/http.rs", "crates/adapters/notion-sink/tests/notion_sink.rs"]
+
 [source.process]
 allowed-crates = ["ai-claude-code", "ai-codex", "src-tauri", "testkit", "xtask"]
 
 [source.http-socket]
-crates = ["broker-toss", "broker-toss-trade", "sources", "store-sqlite"]
+crates = ["broker-toss", "broker-toss-trade", "sources", "store-sqlite", "notion-sink"]
 identifiers = [
     "TcpStream",
     "lookup_host",
@@ -569,6 +592,12 @@ crates = ["broker-toss"]
 externals = ["syn", "proc-macro2"]
 through = "time"
 reason = "T-01 time과 작업 공간 serde derive 기능 통합으로 연결되는 절차 매크로"
+
+[[external-location-exception]]
+crates = ["notion-sink"]
+externals = ["syn", "proc-macro2"]
+through = "time"
+reason = "ADR 0272: 실행 기록 시각을 RFC 3339로 쓰는 time(formatting)과 작업 공간 serde derive 기능 통합으로 연결되는 절차 매크로"
 
 [[external-location-exception]]
 crates = ["application"]

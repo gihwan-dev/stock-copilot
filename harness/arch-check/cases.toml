@@ -567,6 +567,13 @@ findings = [
 ]
 
 [[case]]
+name = "notion-sink-write-and-socket-means"
+findings = [
+    { rule = "http-socket-means", subject = "crates/adapters/notion-sink/src/lib.rs" },
+    { rule = "http-write-means", subject = "crates/adapters/notion-sink/src/rows.rs" },
+]
+
+[[case]]
 name = "socket-means-in-sources-and-broker-toss-trade"
 findings = [
     { rule = "http-socket-means", subject = "crates/adapters/broker-toss-trade/src/lib.rs" },

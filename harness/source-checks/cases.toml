@@ -1021,8 +1021,8 @@ expect = ["clock-env:vars_os"]
 
 [[source]]
 example = "clean-toss-smoke-main.rs"
-path = "crates/stock-collect/src/main.rs"
-expect = ["clock-env:now"]
+path = "crates/stock-collect/src/lib.rs"
+expect = ["clock-env:now", "test-awareness:env::args_os"]
 
 [[source]]
 example = "macro-collect-functions.rs"
