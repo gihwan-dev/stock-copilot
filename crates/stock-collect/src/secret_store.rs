@@ -57,6 +57,11 @@ impl EnvSecretStore {
             .map(|value| SecretValue::new(value.as_exposed_secret().to_vec()))
     }
 
+    #[must_use]
+    pub fn holds(&self, key: SecretKey) -> bool {
+        self.slots().iter().any(|slot| slot.key == key)
+    }
+
     fn slots(&self) -> RwLockWriteGuard<'_, Vec<Slot>> {
         match self.memory.write() {
             Ok(guard) => guard,

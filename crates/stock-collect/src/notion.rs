@@ -48,6 +48,10 @@ impl fmt::Debug for NotionRuntime {
 
 pub trait CollectPlatform {
     fn notion_runtime(&self) -> Option<NotionRuntime>;
+
+    fn toss_runtime(&self) -> Option<crate::toss::TossRuntime> {
+        None
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

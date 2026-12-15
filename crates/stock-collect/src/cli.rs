@@ -34,11 +34,17 @@ pub struct NotionLoadOptions {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TossOptions {
+    pub out_dir: Option<PathBuf>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Command {
     Usage,
     CheckEnv,
     NotionInit(NotionInitOptions),
     NotionLoad(NotionLoadOptions),
+    Toss(TossOptions),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -218,6 +224,36 @@ fn notion_load(rest: &[&str]) -> Result<Command, CliError> {
     }))
 }
 
+fn toss(rest: &[&str]) -> Result<Command, CliError> {
+    if let [single] = rest
+        && ["-h", "--help"].contains(single)
+    {
+        return Ok(Command::Usage);
+    }
+    let mut out_dir = None;
+    let mut index = 0_usize;
+    while let Some(word) = rest.get(index).copied() {
+        let (name, inline) = word
+            .split_once('=')
+            .map_or((word, None), |(name, value)| (name, Some(value)));
+        let value = if let Some(given) = inline {
+            given
+        } else {
+            index = index.saturating_add(1);
+            rest.get(index).copied().ok_or(CliError::MissingValue)?
+        };
+        match name {
+            "--out-dir" => put(&mut out_dir, value)?,
+            other if other.starts_with('-') => return Err(CliError::UnknownOption),
+            _ => return Err(CliError::UnexpectedArgument),
+        }
+        index = index.saturating_add(1);
+    }
+    Ok(Command::Toss(TossOptions {
+        out_dir: path(out_dir),
+    }))
+}
+
 pub fn parse_args(arguments: &[CliArgument]) -> Result<Command, CliError> {
     let words = arguments
         .iter()
@@ -234,6 +270,7 @@ pub fn parse_args(arguments: &[CliArgument]) -> Result<Command, CliError> {
             (None, _) if *head == "check-env" => check_env_options(rest),
             (None, _) if *head == "notion-init" => notion_init(rest),
             (None, _) if *head == "notion-load" => notion_load(rest),
+            (None, _) if *head == "toss" => toss(rest),
             (None, _) if head.starts_with('-') => Err(CliError::UnknownOption),
             (None, _) => Err(CliError::UnknownCommand),
         },
@@ -253,12 +290,15 @@ impl fmt::Display for Usage {
   stock-collect check-env
   stock-collect notion-init --target data|test [--config <경로>]
   stock-collect notion-load --target data|test --input <파일.jsonl> [--config <경로>]
+  stock-collect toss [--out-dir <폴더>]
 
 설명:
   인자 없이 실행하거나 --help로 실행하면 환경 변수와 네트워크에 닿지 않고 이 안내만 출력합니다.
   check-env는 필요한 환경 변수가 있는지 없는지만 알려 줍니다. 값은 출력하지 않습니다.
   notion-init은 설정 파일의 상위 페이지 아래에 노션 DB 8개 중 없는 것만 만듭니다.
   notion-load는 JSONL 레코드를 고유 키로 노션 DB에 적재하고 실행 기록을 한 행 남깁니다.
+  toss는 토스 조회 API로 보유 종목, 계좌, 거래 내역, 보유 종목 일봉, 종목 마스터, 시장 달력을 모아 소스마다 JSONL 파일로 씁니다.
+  toss의 기본 출력 폴더는 ~/.local/state/stock-collect/toss이고, 앱·toss-smoke와 같은 토큰 잠금 파일을 잡은 동안에만 토스에 요청합니다.
   설정 파일 기본 위치는 ~/.config/stock-collect/config.toml이고 [notion] 아래 data_page, test_page를 적습니다.
   비밀값은 명령줄 인자로 받지 않습니다. 맥 키체인에 넣은 값을 secret run으로 이 명령에만 넘깁니다.
 
