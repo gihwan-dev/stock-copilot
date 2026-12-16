@@ -2576,5 +2576,134 @@ mod tests {
                 json!({"formula": {"expression": "1"}})
             );
         }
+
+        fn mistyped_summary(name: &str) -> Setup {
+            let setup = Setup::new(name, News::Clean);
+            let mut schema = current_schema(application::SinkTable::AccountSummaries);
+            let _replaced = schema.insert(String::from("환율"), json!({"rich_text": {}}));
+            setup
+                .notion
+                .add_database_with_schema(TEST_PAGE, SUMMARY, &Value::Object(schema));
+            setup
+        }
+
+        fn mistyped_notice(stderr: &str) -> bool {
+            stderr.contains(
+                "노션 DB '계좌 요약'의 열을 점검하다 멈췄습니다. 이름은 같지만 종류(숫자·선택·날짜 등)가 다른 열이 있습니다.",
+            )
+        }
+
+        const MOVED_DATE: &str = "2025-12-31";
+
+        fn held_back_rows(setup: &Setup) {
+            assert_eq!(setup.sync().exit, CollectExit::LoadPartiallyFailed);
+            let dir = setup.toss_dir();
+            let summary = dir.join("account_summary.jsonl");
+            let mut text = std::fs::read_to_string(&summary).expect("summary");
+            text.push_str("not json\n");
+            std::fs::write(&summary, text).expect("summary");
+            let prices = dir.join("daily_price.jsonl");
+            let mut lines = std::fs::read_to_string(&prices).expect("prices");
+            let mut moved: Value =
+                serde_json::from_str(lines.lines().next().expect("price")).expect("json");
+            moved["date"] = json!(MOVED_DATE);
+            lines.push_str(&moved.to_string());
+            lines.push('\n');
+            std::fs::write(&prices, lines).expect("prices");
+        }
+
+        fn load_toss_folder(setup: &Setup) -> super::Outcome {
+            let folder = setup.toss_dir();
+            setup.run_words(
+                FULL_ENV,
+                &[
+                    "notion-load",
+                    "--target",
+                    "test",
+                    "--from",
+                    folder.to_str().expect("utf8"),
+                ],
+            )
+        }
+
+        #[test]
+        fn a_retry_hint_for_another_table_survives_rows_held_in_a_mistyped_table() {
+            let probe = mistyped_summary("held-probe");
+            held_back_rows(&probe);
+            assert_eq!(
+                load_toss_folder(&probe).exit,
+                CollectExit::LoadPartiallyFailed
+            );
+            let number = probe
+                .notion
+                .requests()
+                .iter()
+                .position(|seen| {
+                    seen.verb == "POST"
+                        && seen.path == "/v1/pages"
+                        && seen.body.contains(MOVED_DATE)
+                })
+                .expect("moved price")
+                .saturating_add(1);
+
+            let setup = mistyped_summary("held-retry");
+            held_back_rows(&setup);
+            setup.notion.inject(number, FakeNotionFault::Status(400));
+            let outcome = load_toss_folder(&setup);
+            assert_eq!(
+                outcome.exit,
+                CollectExit::LoadPartiallyFailed,
+                "{}",
+                outcome.stdout
+            );
+            let prices = outcome
+                .stdout
+                .lines()
+                .find(|line| line.trim_start().starts_with("일별 시세:"))
+                .expect("prices line");
+            assert!(prices.contains(", 실패 1,"), "{}", outcome.stdout);
+            assert!(mistyped_notice(&outcome.stderr), "{}", outcome.stderr);
+            assert!(
+                outcome
+                    .stderr
+                    .contains("같은 입력으로 다시 실행하면 빠진 행만 채웁니다."),
+                "{}",
+                outcome.stderr
+            );
+        }
+
+        #[test]
+        fn a_mistyped_notice_is_shown_even_when_the_run_log_fails() {
+            let probe = mistyped_summary("log-probe");
+            let first = probe.sync();
+            assert!(mistyped_notice(&first.stderr), "{}", first.stderr);
+            let number = probe
+                .notion
+                .requests()
+                .iter()
+                .position(|seen| {
+                    seen.verb == "POST"
+                        && seen.path == "/v1/databases"
+                        && seen.body.contains("실행 기록")
+                })
+                .expect("run log table")
+                .saturating_add(1);
+
+            let setup = mistyped_summary("log-fails");
+            setup.notion.inject(number, FakeNotionFault::Status(400));
+            let outcome = setup.sync();
+            assert_eq!(
+                outcome.exit,
+                CollectExit::LoadPartiallyFailed,
+                "{}",
+                outcome.stderr
+            );
+            assert!(
+                outcome.stderr.contains("실행 기록을 남기지 못했습니다."),
+                "{}",
+                outcome.stderr
+            );
+            assert!(mistyped_notice(&outcome.stderr), "{}", outcome.stderr);
+        }
     }
 }

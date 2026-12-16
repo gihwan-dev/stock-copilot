@@ -2961,5 +2961,87 @@ mod tests {
             );
             assert_without_rate(&ahead);
         }
+
+        fn assert_kept_with(setup: &Setup, before: &[String; 3], reason: &str) {
+            let outcome = setup.run();
+            assert_eq!(
+                outcome.exit,
+                CollectExit::LoadPartiallyFailed,
+                "{}",
+                outcome.stdout
+            );
+            assert!(
+                line_of(&outcome.stdout, "계좌").ends_with(reason),
+                "{}",
+                outcome.stdout
+            );
+            assert_eq!(setup.read("current_holdings.jsonl"), before[0]);
+            assert_eq!(setup.read("account_summary.jsonl"), before[1]);
+            assert_eq!(setup.read("holding_snapshot.jsonl"), before[2]);
+        }
+
+        fn written(setup: &Setup) -> [String; 3] {
+            [
+                setup.read("current_holdings.jsonl"),
+                setup.read("account_summary.jsonl"),
+                setup.read("holding_snapshot.jsonl"),
+            ]
+        }
+
+        #[test]
+        fn a_holding_dropped_from_a_fetched_master_keeps_the_account_from_the_last_run() {
+            let setup = setup("summary-master-dropped");
+            setup
+                .fake
+                .route("GET", "/api/v1/holdings", None, ok(&etf_held()));
+            assert_eq!(setup.run().exit, CollectExit::Success);
+            assert_eq!(only_summary(&setup)["max_sector_weight"], "91.44");
+            let before = written(&setup);
+            let mut suspended = super::detail_kr();
+            suspended["result"][0]["status"] = json!("SUSPENDED");
+            setup
+                .fake
+                .route("GET", "/api/v1/stocks", None, ok(&suspended));
+            for _run in 0_u8..2 {
+                assert_kept_with(&setup, &before, "실패 종목 마스터 없음");
+                assert!(
+                    setup.read("instrument.jsonl").contains("\"069500\""),
+                    "{}",
+                    setup.read("instrument.jsonl")
+                );
+            }
+            assert_eq!(row_of(&held(&setup), "069500")["sector"], "ETF");
+        }
+
+        #[test]
+        fn a_failed_dollar_cash_lookup_keeps_a_domestic_account_from_the_last_run() {
+            let setup = setup("summary-cash-failed");
+            domestic_only(&setup);
+            assert_eq!(setup.run().exit, CollectExit::Success);
+            let before = written(&setup);
+            setup.fake.route(
+                "GET",
+                "/api/v1/buying-power",
+                Some("currency=USD"),
+                vec![server_error(); 8],
+            );
+            assert_kept_with(&setup, &before, "실패 서버 오류");
+            assert_eq!(rate_requests(&setup), 0);
+        }
+
+        #[test]
+        fn a_summary_refused_by_the_record_check_writes_no_holdings_or_snapshots() {
+            let setup = setup("summary-refused");
+            setup.fake.route(
+                "GET",
+                RATE_PATH,
+                None,
+                ok(&json!({"result": {"baseCurrency": "USD", "quoteCurrency": "KRW", "rate": "1351",
+                    "midRate": "1350.1234567890123", "basisPoint": "0", "rateChangeType": "UP",
+                    "validFrom": "2026-03-25T16:00:00+09:00", "validUntil": "2026-03-26T16:00:00+09:00"}})),
+            );
+            let empty = [String::new(), String::new(), String::new()];
+            assert_kept_with(&setup, &empty, "실패 레코드 거부");
+        }
     }
 }
