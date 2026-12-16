@@ -4,8 +4,9 @@ use std::collections::BTreeSet;
 
 use serde_json::{Map, Value, json};
 
+use crate::fake_notion_views::echoed_view;
 use crate::fake_notion_views::{
-    Answer, FAKE_VIEWS_VERSION, FakeNotionView, FakeWorkspace, Stamp, unknown_ids, view_json,
+    Answer, FAKE_VIEWS_VERSION, FakeNotionView, FakeWorkspace, Stamp, unknown_ids,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -402,6 +403,21 @@ impl FakeState {
         Reply::ok(self.page_of(pages, start))
     }
 
+    pub(crate) fn echoed(&self, id: &str) -> Option<Value> {
+        let view = self.workspace.view(id)?;
+        let ids = self.property_names(&view.data_source);
+        Some(echoed_view(view, self.workspace.echo, &ids))
+    }
+
+    fn property_names(&self, source: &str) -> BTreeMap<String, String> {
+        self.databases
+            .iter()
+            .filter(|database| database.source == source)
+            .flat_map(|database| database.schema.as_object().into_iter().flatten())
+            .map(|(name, config)| (name.clone(), Self::property_id(name, config)))
+            .collect()
+    }
+
     fn property_id(name: &str, config: &Value) -> String {
         config
             .get("id")
@@ -728,10 +744,9 @@ impl FakeState {
         match (method, parts) {
             ("GET", []) => self.list_views(path),
             ("POST", []) => self.create_view(body),
-            ("GET", [id]) => self.workspace.view(id).map_or_else(
-                || Reply::error(404, "object_not_found"),
-                |view| Reply::ok(view_json(view)),
-            ),
+            ("GET", [id]) => self
+                .echoed(id)
+                .map_or_else(|| Reply::error(404, "object_not_found"), Reply::ok),
             ("PATCH", [id]) => Self::answer(self.workspace.patch_view(id, body)),
             ("DELETE", [id]) => Self::answer(self.workspace.delete_view(id, &trashed)),
             _ => Reply::error(400, "invalid_request_url"),

@@ -1,4 +1,4 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::{Map, Value, json};
 
@@ -58,6 +58,13 @@ pub(crate) struct Stamp<'stamp> {
     pub(crate) created_time: &'stamp str,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum FakeViewEcho {
+    #[default]
+    Plain,
+    Decorated,
+}
+
 #[derive(Debug, Default)]
 pub(crate) struct FakeWorkspace {
     pub(crate) pages: Vec<FakePage>,
@@ -65,6 +72,7 @@ pub(crate) struct FakeWorkspace {
     pub(crate) containers: Vec<FakeContainer>,
     pub(crate) views: Vec<FakeStoredView>,
     pub(crate) refusal: Option<u16>,
+    pub(crate) echo: FakeViewEcho,
 }
 
 pub(crate) enum Answer {
@@ -341,4 +349,91 @@ pub(crate) fn view_json(view: &FakeNotionView) -> Value {
         "last_edited_time": view.created_time,
         "url": format!("https://www.notion.so/{}", view.id),
     })
+}
+
+fn encoded(text: &str) -> String {
+    text.bytes()
+        .map(|byte| {
+            if byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_' {
+                char::from(byte).to_string()
+            } else {
+                format!("%{byte:02X}")
+            }
+        })
+        .collect()
+}
+
+fn encode_ids(value: &mut Value) {
+    match value {
+        Value::Object(fields) => {
+            for (key, inner) in fields.iter_mut() {
+                if key == "property_id"
+                    && let Some(text) = inner.as_str()
+                {
+                    *inner = json!(encoded(text));
+                } else {
+                    encode_ids(inner);
+                }
+            }
+        }
+        Value::Array(items) => items.iter_mut().for_each(encode_ids),
+        Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_) => {}
+    }
+}
+
+fn with_defaults(target: Option<&mut Value>, defaults: &Value) {
+    let (Some(Value::Object(fields)), Value::Object(extra)) = (target, defaults) else {
+        return;
+    };
+    for (key, inner) in extra {
+        fields.entry(key.clone()).or_insert_with(|| inner.clone());
+    }
+}
+
+fn named_by_id(entry: &mut Value, ids: &BTreeMap<String, String>) {
+    let Some(fields) = entry.as_object_mut() else {
+        return;
+    };
+    let id = fields
+        .get("property")
+        .and_then(Value::as_str)
+        .and_then(|name| ids.get(name))
+        .map(|id| encoded(id));
+    if let Some(found) = id {
+        fields.insert(String::from("property"), json!(found));
+    }
+}
+
+pub(crate) fn echoed_view(
+    view: &FakeNotionView,
+    echo: FakeViewEcho,
+    ids: &BTreeMap<String, String>,
+) -> Value {
+    let mut shown = view_json(view);
+    if echo == FakeViewEcho::Plain {
+        return shown;
+    }
+    encode_ids(&mut shown);
+    let configuration = shown.get_mut("configuration");
+    with_defaults(
+        configuration,
+        &json!({ "show_legend": true, "height": "medium", "color_theme": "auto", "hide_empty_groups": false }),
+    );
+    for axis in ["x_axis", "y_axis", "stack_by"] {
+        let found = shown.pointer_mut(&format!("/configuration/{axis}"));
+        with_defaults(
+            found,
+            &json!({ "hide_empty_groups": false, "omit_zero_values": false }),
+        );
+    }
+    if let Some(Value::Array(sorts)) = shown.get_mut("sorts") {
+        for entry in sorts.iter_mut() {
+            named_by_id(entry, ids);
+            with_defaults(Some(entry), &json!({ "type": "property" }));
+        }
+    }
+    if let Some(filter) = shown.get_mut("filter") {
+        named_by_id(filter, ids);
+    }
+    shown
 }

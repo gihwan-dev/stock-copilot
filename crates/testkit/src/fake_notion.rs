@@ -13,8 +13,9 @@ pub use crate::fake_notion_state::{
     FakeTrash,
 };
 use crate::fake_notion_state::{FakeState, Reply};
+pub use crate::fake_notion_views::FakeViewEcho;
+use crate::fake_notion_views::FakeWorkspace;
 pub use crate::fake_notion_views::{FAKE_VIEWS_VERSION, FakeNotionView};
-use crate::fake_notion_views::{FakeWorkspace, view_json};
 
 const RUNNING: u8 = 0;
 const STOPPING: u8 = 1;
@@ -406,9 +407,13 @@ impl FakeNotion {
         locked(&self.state).workspace.refusal = status;
     }
 
+    pub fn echo_views(&self, echo: FakeViewEcho) {
+        locked(&self.state).workspace.echo = echo;
+    }
+
     #[must_use]
     pub fn view_json(&self, view_id: &str) -> Option<Value> {
-        locked(&self.state).workspace.view(view_id).map(view_json)
+        locked(&self.state).echoed(view_id)
     }
 }
 
