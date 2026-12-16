@@ -88,7 +88,10 @@ fn filled(found: &Value) -> Verdict {
 
 fn verdict(actual: Option<&Value>, expect: &Expect) -> Verdict {
     let Some(found) = actual else {
-        return Verdict::Absent;
+        return match expect {
+            Expect::Filled => Verdict::Different,
+            Expect::Exact(_) | Expect::Property { .. } => Verdict::Absent,
+        };
     };
     let text = match expect {
         Expect::Filled => return filled(found),
@@ -113,6 +116,19 @@ fn verdict(actual: Option<&Value>, expect: &Expect) -> Verdict {
     }
 }
 
+fn shown(actual: Option<&Value>, expect: &Expect) -> Value {
+    match (expect, actual) {
+        (Expect::Filled, None) => json!("absent"),
+        (Expect::Filled, Some(found)) => match filled(found) {
+            Verdict::Same => json!("filled"),
+            Verdict::Different | Verdict::Absent => json!("empty"),
+        },
+        (Expect::Exact(_) | Expect::Property { .. }, found) => {
+            found.cloned().unwrap_or(Value::Null)
+        }
+    }
+}
+
 fn expected(expect: &Expect) -> Value {
     match expect {
         Expect::Exact(word) => json!(word),
@@ -133,7 +149,7 @@ pub(crate) fn judge(view: &Value, checks: &[Check]) -> (Drift, Vec<Value>) {
         notes.push(json!({
             "path": check.path,
             "expected": expected(&check.expect),
-            "actual": actual.cloned().unwrap_or(Value::Null),
+            "actual": shown(actual, &check.expect),
             "verdict": found.word(),
         }));
     }
@@ -191,7 +207,8 @@ fn redacted(value: &Value) -> Value {
         Value::Array(items) => Value::Array(items.iter().map(redacted).collect()),
         Value::String(text) if notion_like(text) => json!(HIDDEN),
         Value::String(text) => json!(masked_digits(text)),
-        Value::Null | Value::Bool(_) | Value::Number(_) => value.clone(),
+        Value::Number(number) => json!(masked_digits(&number.to_string())),
+        Value::Null | Value::Bool(_) => value.clone(),
     }
 }
 
@@ -206,7 +223,6 @@ pub(crate) fn note(head: NoteHead<'_>, checks: &[Value], view: Option<&Value>) -
     let response = view.map(|found| {
         json!({
             "configuration": found.get("configuration"),
-            "filter": found.get("filter"),
             "sorts": found.get("sorts"),
         })
     });
@@ -248,37 +264,42 @@ mod tests {
     }
 
     #[test]
-    fn keys_the_response_lacks_are_not_drift_but_emptied_sections_are() {
+    fn absent_axis_keys_are_not_drift_but_missing_or_emptied_sections_are() {
         let checks = [
             Check::new("/configuration/chart_type", Expect::Exact("donut")),
             Check::new("/sorts", Expect::Filled),
         ];
-        assert_eq!(judge(&json!({}), &checks).0, Drift::Settled);
+        let sorted = json!([{ "direction": "descending" }]);
+        assert_eq!(
+            judge(&json!({ "sorts": sorted }), &checks).0,
+            Drift::Settled
+        );
         assert_eq!(
             judge(
-                &json!({ "configuration": { "chart_type": "donut", "extra": 1_i32 } }),
+                &json!({ "configuration": { "chart_type": "donut", "extra": 1_i32 }, "sorts": sorted }),
                 &checks
             )
             .0,
             Drift::Settled
         );
-        assert_eq!(judge(&json!({ "sorts": [] }), &checks).0, Drift::Drifted);
-        assert_eq!(
-            judge(
-                &json!({ "configuration": { "chart_type": "bar" } }),
-                &checks
-            )
-            .0,
-            Drift::Drifted
-        );
+        for drifted in [
+            json!({}),
+            json!({ "sorts": null, "configuration": { "chart_type": "donut" } }),
+            json!({ "sorts": [] }),
+            json!({ "configuration": { "chart_type": "bar" }, "sorts": sorted }),
+        ] {
+            assert_eq!(judge(&drifted, &checks).0, Drift::Drifted, "{drifted}");
+        }
     }
 
     #[test]
     fn notes_hide_notion_ids_and_long_digit_runs() {
         let view = json!({
-            "configuration": { "type": "chart", "x_axis": { "property_id": "fk%5EY" } },
-            "filter": { "property": "메모 98765437731", "page_id": "short" },
-            "sorts": [{ "data_source_id": "0123456789abcdef0123456789abcdef" }],
+            "configuration": {
+                "type": "chart", "x_axis": { "property_id": "fk%5EY" },
+                "label": "메모 98765437731", "limit": 98_765_437_731_u64, "page_id": "short",
+            },
+            "sorts": [{ "data_source_id": "0123456789abcdef0123456789abcdef", "property": "0123456789abcdef0123456789abcdef" }],
             "parent": { "database_id": "01234567-89ab-cdef-0123-456789abcdef" },
         });
         let checks = [Check::new("/configuration/x_axis/property_id", weight())];
@@ -290,8 +311,49 @@ mod tests {
         let written = note(head, &judge(&view, &checks).1, Some(&view));
         assert!(written.contains("fk%5EY"), "{written}");
         assert!(written.contains("메모 <숫자>"), "{written}");
+        assert!(written.contains("\"limit\":\"<숫자>\""), "{written}");
         for hidden in ["98765437731", "0123456789abcdef", "01234567-89ab", "short"] {
             assert!(!written.contains(hidden), "{hidden}: {written}");
         }
+    }
+
+    #[test]
+    fn filter_values_never_reach_the_notes() {
+        let view = json!({
+            "filter": { "and": [
+                { "property": "x", "number": { "equals": 98_765_437_731_u64 } },
+                { "property": "y", "rich_text": { "contains": "987-65-437731" } },
+            ] },
+            "sorts": [{ "property": "결제 처리 시각", "direction": "descending" }],
+        });
+        let checks = [
+            Check::new("/filter", Expect::Filled),
+            Check::new("/sorts", Expect::Filled),
+            Check::new("/missing", Expect::Filled),
+        ];
+        let (drift, notes) = judge(&view, &checks);
+        assert_eq!(drift, Drift::Drifted);
+        let head = NoteHead {
+            name: "최근 거래",
+            kind: "table",
+            result: "patched",
+        };
+        let written = note(head, &notes, Some(&view));
+        for hidden in [
+            "98765437731",
+            "987-65-437731",
+            "437731",
+            "987",
+            "equals",
+            "contains",
+        ] {
+            assert!(!written.contains(hidden), "{hidden}: {written}");
+        }
+        let actual: Vec<&serde_json::Value> = notes.iter().map(|found| &found["actual"]).collect();
+        assert_eq!(
+            actual,
+            [&json!("filled"), &json!("filled"), &json!("absent")]
+        );
+        assert_eq!(notes[2]["verdict"], "different");
     }
 }
