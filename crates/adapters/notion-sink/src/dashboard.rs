@@ -77,7 +77,7 @@ fn callout(lines: &[String]) -> Value {
     json!({ "object": "block", "type": "callout", "callout": { "rich_text": rich_text(lines) } })
 }
 
-fn live(block: &Value) -> Option<&Value> {
+pub(crate) fn live(block: &Value) -> Option<&Value> {
     let gone = ["in_trash", "archived"]
         .iter()
         .any(|field| block.get(*field).and_then(Value::as_bool) == Some(true));

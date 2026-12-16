@@ -3,6 +3,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use application::{RowCount, SinkFailure, SinkTable};
 use serde_json::{Map, Value, json};
 
+use crate::dashboard::live;
 use crate::dashboard::ranked;
 use crate::dashboard_checks::{Check, Drift, Expect, NoteHead, judge, note};
 use crate::http::{ApiVersion, CallError, NotionHttp, SERVER_RETRIES, Verb};
@@ -364,6 +365,29 @@ async fn found_or_gone(http: &NotionHttp, path: &str) -> Result<Option<Value>, S
     }
 }
 
+enum Step {
+    Mine,
+    NotMine,
+    Up(String),
+}
+
+fn step(holder: &Value, page_id: &str) -> Step {
+    if live(holder).is_none() {
+        return Step::NotMine;
+    }
+    if let Some(parent) = holder.pointer("/parent/page_id").and_then(Value::as_str) {
+        return if compact(parent) == compact(page_id) {
+            Step::Mine
+        } else {
+            Step::NotMine
+        };
+    }
+    holder
+        .pointer("/parent/block_id")
+        .and_then(Value::as_str)
+        .map_or(Step::NotMine, |block| Step::Up(String::from(block)))
+}
+
 async fn on_page(
     http: &NotionHttp,
     container: &str,
@@ -372,23 +396,20 @@ async fn on_page(
     let Some(mut holder) = found_or_gone(http, &format!("/v1/databases/{container}")).await? else {
         return Ok(None);
     };
-    for _hop in 0..=MAX_BLOCK_HOPS {
-        if let Some(parent) = holder.pointer("/parent/page_id").and_then(Value::as_str) {
-            return Ok((compact(parent) == compact(page_id)).then_some(()));
-        }
-        let Some(block) = holder
-            .pointer("/parent/block_id")
-            .and_then(Value::as_str)
-            .map(String::from)
-        else {
-            return Ok(None);
-        };
-        match found_or_gone(http, &format!("/v1/blocks/{block}")).await? {
-            Some(above) => holder = above,
-            None => return Ok(None),
+    for _hop in 0..MAX_BLOCK_HOPS {
+        match step(&holder, page_id) {
+            Step::Mine => return Ok(Some(())),
+            Step::NotMine => return Ok(None),
+            Step::Up(block) => match found_or_gone(http, &format!("/v1/blocks/{block}")).await? {
+                Some(above) => holder = above,
+                None => return Ok(None),
+            },
         }
     }
-    Ok(None)
+    match step(&holder, page_id) {
+        Step::Mine => Ok(Some(())),
+        Step::NotMine | Step::Up(_) => Ok(None),
+    }
 }
 
 #[derive(Debug, Default)]
@@ -432,20 +453,21 @@ async fn survey(http: &NotionHttp, page_id: &str, sources: &[&str]) -> Result<Su
     Ok(result)
 }
 
-async fn remove(http: &NotionHttp, found: &Found, survey: &mut Survey) -> Result<(), SinkFailure> {
+async fn remove(
+    http: &NotionHttp,
+    found: &Found,
+    survey: &mut Survey,
+) -> Result<Option<()>, SinkFailure> {
     let siblings = survey.siblings.get(&found.container).copied().unwrap_or(1);
-    if siblings > 1 {
-        let url = http.url(&format!("/v1/views/{}", found.id))?;
-        http.call_views(Verb::Delete, &url, None).await?;
-        survey
-            .siblings
-            .insert(found.container.clone(), siblings.saturating_sub(1));
-    } else {
-        let url = http.url(&format!("/v1/databases/{}", found.container))?;
-        http.call(Verb::Patch, &url, Some(&json!({ "in_trash": true })))
-            .await?;
+    if siblings <= 1 {
+        return Ok(None);
     }
-    Ok(())
+    let url = http.url(&format!("/v1/views/{}", found.id))?;
+    http.call_views(Verb::Delete, &url, None).await?;
+    survey
+        .siblings
+        .insert(found.container.clone(), siblings.saturating_sub(1));
+    Ok(Some(()))
 }
 
 struct Placement<'place> {
@@ -532,11 +554,16 @@ async fn settle(
         .collect();
     candidates.sort_by(|left, right| left.rank.cmp(&right.rank));
     for found in candidates.iter().skip(1) {
-        remove(http, found, survey).await?;
-        counts.removed = counts.removed.plus_one();
+        let result = match remove(http, found, survey).await? {
+            Some(()) => {
+                counts.removed = counts.removed.plus_one();
+                "removed"
+            }
+            None => "kept",
+        };
         survey
             .notes
-            .push(note(head(placement, "removed"), &[], Some(&found.view)));
+            .push(note(head(placement, result), &[], Some(&found.view)));
     }
     match candidates.first() {
         None => {
