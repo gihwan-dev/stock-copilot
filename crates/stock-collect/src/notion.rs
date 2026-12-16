@@ -1,5 +1,5 @@
 use std::cmp::Ordering;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -323,6 +323,9 @@ fn finish<Out: Write, Err: Write>(
     out: &mut Out,
     err: &mut Err,
 ) -> CollectExit {
+    for table in &outcome.mistyped {
+        write_line(err, &mistyped_line(*table));
+    }
     let report = match &outcome.load {
         Ok(report) => report,
         Err(failure) => {
@@ -342,9 +345,6 @@ fn finish<Out: Write, Err: Write>(
     if let Err(failure) = &outcome.run_log {
         let message = format!("실행 기록을 남기지 못했습니다. {failure}");
         return fail(err, &message, CollectExit::NotionFailed);
-    }
-    for table in &outcome.mistyped {
-        write_line(err, &mistyped_line(*table));
     }
     let elsewhere = report
         .tables
@@ -530,11 +530,12 @@ impl Held {
         *total = total.saturating_add(count);
     }
 
-    fn total(&self) -> RowCount {
+    fn outside(&self, skipped: &BTreeSet<SinkTable>) -> RowCount {
         RowCount::new(
             self.tables
-                .values()
-                .fold(0_usize, |sum, count| sum.saturating_add(*count)),
+                .iter()
+                .filter(|(table, _count)| !skipped.contains(*table))
+                .fold(0_usize, |sum, (_table, count)| sum.saturating_add(*count)),
         )
     }
 
@@ -677,7 +678,7 @@ pub(crate) fn load_folders<Out: Write, Err: Write>(
         );
     };
     let outcome = load_with_held(context, (target, started), &batch, &held);
-    let exit = finish((&outcome, held.total()), out, err);
+    let exit = finish((&outcome, held.outside(&outcome.mistyped)), out, err);
     if write_held_back(&unreadable, held.dropped, out).is_err() {
         return fail(
             err,

@@ -37,6 +37,7 @@ use crate::toss_records::{
 };
 use crate::toss_store::{
     Completeness, Counts, LabelBook, LabelFailure, Prune, Store, StoreFailure, prepare_dir,
+    recorded_keys,
 };
 use crate::toss_summary::{
     AccountInputs, Calculated, Gap, RateNeed, calculate, holding_figures, rate_need,
@@ -595,7 +596,20 @@ impl HoldingsPass {
         };
         let rows = self.rows_of(held_now, (&read.label, moment), figures);
         let current = current_record(&moment.as_of, &read.label, &rows.lines);
-        let found = self.gaps(read, known, (&rows, &current));
+        let mut found = self.gaps(read, known, (&rows, &current));
+        let summary = known
+            .0
+            .map(|calculated| summary_record(&moment.date, &read.label, &calculated.summary));
+        match summary
+            .as_ref()
+            .map(|record| accepted(OutFile::AccountSummary, record))
+        {
+            Some(Acceptance::Refused) => {
+                self.account.skip();
+                found.push(Failure::Rejected);
+            }
+            Some(Acceptance::Accepted) | None => {}
+        }
         match read.received {
             Coverage::Full => self.account.push(
                 OutFile::Account,
@@ -603,18 +617,11 @@ impl HoldingsPass {
             ),
             Coverage::Missing => {}
         }
-        match (read.received, found.is_empty(), known.0) {
-            (Coverage::Full, true, Some(calculated)) => {
+        match (read.received, found.is_empty(), summary) {
+            (Coverage::Full, true, Some(record)) => {
                 self.snapshots(rows.snapshots, Snapshots::Write);
                 self.holdings.push(OutFile::CurrentHoldings, current);
-                let _summary = self.account.keep(
-                    OutFile::AccountSummary,
-                    Some(summary_record(
-                        &moment.date,
-                        &read.label,
-                        &calculated.summary,
-                    )),
-                );
+                self.account.push(OutFile::AccountSummary, record);
             }
             (Coverage::Full, true, None)
             | (Coverage::Full, false, _)
@@ -921,44 +928,93 @@ fn take_entry(outcome: &mut Outcome, market: KnownMarket, entry: &InstrumentMast
     }
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug)]
+enum Recorded {
+    Known(BTreeSet<String>),
+    Unreadable,
+}
+
+#[derive(Debug)]
 struct Cover {
     reached: BTreeSet<&'static str>,
-    unconfirmed: BTreeSet<(&'static str, String)>,
+    listed: BTreeSet<String>,
+    unconfirmed: BTreeSet<String>,
+    recorded: Recorded,
 }
 
 impl Cover {
+    const fn new(recorded: Recorded) -> Self {
+        Self {
+            reached: BTreeSet::new(),
+            listed: BTreeSet::new(),
+            unconfirmed: BTreeSet::new(),
+            recorded,
+        }
+    }
+
+    fn vanished(&self, key: &str) -> bool {
+        let before = match &self.recorded {
+            Recorded::Known(keys) => keys.contains(key),
+            Recorded::Unreadable => true,
+        };
+        before && !self.listed.contains(key)
+    }
+
     fn confirms(&self, instrument: &HeldInstrument) -> bool {
+        let key = instrument_key(instrument.market, &instrument.symbol);
         self.reached.contains(instrument.market)
-            && !self
-                .unconfirmed
-                .contains(&(instrument.market, instrument.symbol.clone()))
+            && !self.unconfirmed.contains(&key)
+            && !self.vanished(&key)
+    }
+
+    fn vanished_held<'held>(
+        &self,
+        holdings: impl Iterator<Item = &'held Holding>,
+    ) -> BTreeSet<String> {
+        holdings
+            .filter_map(held)
+            .map(|instrument| instrument_key(instrument.market, &instrument.symbol))
+            .filter(|key| self.vanished(key))
+            .collect()
     }
 
     fn take(&mut self, market: KnownMarket, entries: &[InstrumentMasterEntry]) {
-        let _reached = self.reached.insert(market_word(market));
+        let word = market_word(market);
+        let _reached = self.reached.insert(word);
         for entry in entries {
             match entry {
-                InstrumentMasterEntry::Available(_)
-                | InstrumentMasterEntry::Unavailable {
+                InstrumentMasterEntry::Available(instrument) => {
+                    let _fresh = self
+                        .listed
+                        .insert(instrument_key(word, instrument.row().symbol.as_str()));
+                }
+                InstrumentMasterEntry::Unavailable {
+                    source,
                     reason: InstrumentMappingError::Retired,
-                    ..
-                } => {}
-                InstrumentMasterEntry::Unavailable { source, .. } => {
-                    let _fresh = self.unconfirmed.insert((
+                } => {
+                    let _fresh = self.listed.insert(instrument_key(
                         market_word(source.market()),
-                        source.symbol().as_str().to_owned(),
+                        source.symbol().as_str(),
                     ));
+                }
+                InstrumentMasterEntry::Unavailable { source, .. } => {
+                    let key =
+                        instrument_key(market_word(source.market()), source.symbol().as_str());
+                    let _listed = self.listed.insert(key.clone());
+                    let _fresh = self.unconfirmed.insert(key);
                 }
             }
         }
     }
 }
 
-async fn instruments(reader: &Reader) -> (Outcome, Vec<InstrumentMasterEntry>, Cover) {
+async fn instruments(
+    reader: &Reader,
+    recorded: Recorded,
+) -> (Outcome, Vec<InstrumentMasterEntry>, Cover) {
     let mut outcome = Outcome::new(Source::Instruments);
     let mut kept = Vec::new();
-    let mut cover = Cover::default();
+    let mut cover = Cover::new(recorded);
     for market in [KnownMarket::Kr, KnownMarket::Us] {
         if outcome.failures.contains(&Failure::Denied) {
             break;
@@ -1142,8 +1198,7 @@ async fn usable_rate(
 async fn gather(
     reader: &Reader,
     moment: &Moment,
-    book: Result<LabelBook, Failure>,
-    listing: Listing,
+    (book, listing, recorded): (Result<LabelBook, Failure>, Listing, Recorded),
 ) -> Vec<Outcome> {
     let calendar = calendars(reader, moment.now).await;
     let sources = if calendar.outcome.failures.contains(&Failure::Denied) {
@@ -1162,13 +1217,13 @@ async fn gather(
         account_sources(reader, moment, (book, listing), calendar.closes).await
     };
     let denial = sources.denied();
-    let (master, entries, cover) = match denial {
+    let (mut master, entries, cover) = match denial {
         Denial::Denied => (
             Outcome::failed(Source::Instruments, Failure::Denied),
             Vec::new(),
-            Cover::default(),
+            Cover::new(recorded),
         ),
-        Denial::Allowed => instruments(reader).await,
+        Denial::Allowed => instruments(reader, recorded).await,
     };
     let mut outcomes = match sources {
         Sources::Read(read) => {
@@ -1179,6 +1234,14 @@ async fn gather(
             } = *read;
             let rate = usable_rate(reader, &mut pass, moment.now, denial).await;
             let sectors = sector_assignments(&entries, moment.now);
+            master.carry.extend(
+                cover.vanished_held(
+                    pass.reads
+                        .iter()
+                        .filter_map(|account| account.holdings.as_ref())
+                        .flat_map(|(held_now, _reported)| held_now.iter()),
+                ),
+            );
             pass.build(moment, rate, (sectors.as_ref(), &cover));
             vec![pass.holdings, pass.account, trades, prices]
         }
@@ -1672,7 +1735,14 @@ async fn screened_gather(
     match found {
         Ok((listing, numbers)) => {
             let book = LabelBook::open(dir).map_err(Failure::from);
-            (gather(reader, moment, book, listing).await, numbers)
+            let recorded = match recorded_keys(dir, OutFile::Instrument) {
+                Ok(keys) => Recorded::Known(keys),
+                Err(StoreFailure) => Recorded::Unreadable,
+            };
+            (
+                gather(reader, moment, (book, listing, recorded)).await,
+                numbers,
+            )
         }
         Err(failure) => (
             Source::ALL
