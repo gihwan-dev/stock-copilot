@@ -944,6 +944,10 @@ impl FakeState {
         let parts: Vec<&str> = route.trim_start_matches('/').split('/').collect();
         match (method, parts.as_slice()) {
             ("GET", ["v1", "blocks", page, "children"]) => self.children(page, path),
+            ("GET", ["v1", "blocks", id]) => self
+                .workspace
+                .block(id)
+                .map_or_else(|| Reply::error(404, "object_not_found"), Reply::ok),
             ("GET", ["v1", "databases", id]) => self.database(id),
             ("POST", ["v1", "databases"]) => self.create_database(body),
             ("POST", ["v1", "data_sources", source, "query"]) => self.query(source, body),

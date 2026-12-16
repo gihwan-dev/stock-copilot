@@ -1483,4 +1483,230 @@ mod tests {
         assert_eq!(setup.notion.callouts(&setup.page()).len(), 1);
         assert_eq!(setup.notion.active_rows(TEST_PAGE, "현재 보유").len(), 2);
     }
+
+    const STABLE: &str = "  대시보드: 요약 블록 갱신, 보기 새로 만든 것 0개, 고친 것 0개, 정리 0개";
+
+    fn assert_stable(outcome: &Outcome) {
+        assert_clean_run(outcome);
+        assert!(outcome.stdout.contains(STABLE), "{}", outcome.stdout);
+    }
+
+    fn block_append(request: &FakeNotionRequest) -> bool {
+        request.verb == "PATCH"
+            && request.path.starts_with("/v1/blocks/")
+            && request.path.ends_with("/children")
+    }
+
+    #[test]
+    fn view_notes_leave_out_filters_that_hold_account_numbers() {
+        let setup = Setup::new("notes-filter").logging_views();
+        assert_clean_run(&setup.sync());
+        let trades = setup.view_named("최근 거래");
+        setup.notion.set_view_filter(
+            &trades.id,
+            &json!({ "and": [
+                { "property": "계좌", "number": { "equals": 98_765_437_731_u64 } },
+                { "property": "메모", "rich_text": { "contains": ACCOUNT_SEPARATED } },
+                { "property": "메모", "rich_text": { "contains": ACCOUNT_PLAIN } }
+            ] }),
+        );
+        assert_stable(&setup.sync());
+        let text =
+            std::fs::read_to_string(setup.scratch.0.join("view-notes.jsonl")).expect("notes");
+        for needle in ACCOUNT_SPELLINGS {
+            assert_eq!(text.matches(needle).count(), 0, "{needle} in {text}");
+        }
+        let notes = note_lines(&setup);
+        let last = notes.last().expect("note");
+        assert_eq!(last["name"], "최근 거래");
+        assert_eq!(last["result"], "same");
+        assert!(last["response"].get("filter").is_none(), "{last}");
+        let filter = last["checks"]
+            .as_array()
+            .expect("checks")
+            .iter()
+            .find(|check| check["path"] == "/filter")
+            .expect("filter check");
+        assert_eq!(filter["actual"], "filled", "{filter}");
+    }
+
+    #[test]
+    fn a_user_callout_above_the_summary_is_left_as_written() {
+        let setup = Setup::new("user-top");
+        assert_clean_run(&setup.sync());
+        let page = setup.page();
+        setup
+            .notion
+            .add_user_callout_first(&page, "내 메모: 매주 금요일 점검");
+        assert_clean_run(&setup.sync());
+        let callouts = setup.notion.callouts(&page);
+        assert_eq!(callouts.len(), 2, "{callouts:?}");
+        assert_eq!(callouts[0], "내 메모: 매주 금요일 점검");
+        assert!(callouts[1].starts_with("마지막 동기화 "), "{}", callouts[1]);
+        assert!(callouts[1].contains("총자산 6440000원"), "{}", callouts[1]);
+    }
+
+    #[test]
+    fn a_deleted_summary_is_appended_anew_below_a_user_callout_that_stays() {
+        let setup = Setup::new("user-below");
+        assert_clean_run(&setup.sync());
+        let page = setup.page();
+        let ours = setup.notion.callout_blocks(&page);
+        assert_eq!(ours.len(), 1, "{ours:?}");
+        setup.notion.add_user_callout_last(&page, "내 메모");
+        setup.notion.delete_block(&ours[0].0);
+        assert_clean_run(&setup.sync());
+        let callouts = setup.notion.callouts(&page);
+        assert_eq!(callouts.len(), 2, "{callouts:?}");
+        assert_eq!(callouts[0], "내 메모");
+        assert!(callouts[1].starts_with("마지막 동기화 "), "{}", callouts[1]);
+        assert_clean_run(&setup.sync());
+        let again = setup.notion.callouts(&page);
+        assert_eq!(again.len(), 2, "{again:?}");
+        assert_eq!(again[0], "내 메모");
+    }
+
+    #[test]
+    fn an_uncertain_summary_append_leaves_a_single_summary() {
+        let probe = Setup::new("append-probe");
+        assert_clean_run(&probe.sync());
+        let probe_page = probe.page();
+        let block = probe.notion.callout_blocks(&probe_page);
+        probe.notion.delete_block(&block[0].0);
+        assert_clean_run(&probe.sync());
+        let number = position(&probe.notion.requests(), block_append);
+
+        let setup = Setup::new("append-uncertain");
+        assert_clean_run(&setup.sync());
+        let page = setup.page();
+        let first = setup.notion.callout_blocks(&page);
+        setup.notion.delete_block(&first[0].0);
+        setup
+            .notion
+            .inject(number, FakeNotionFault::AfterApply(500));
+        assert_clean_run(&setup.sync());
+        let appends = setup
+            .notion
+            .requests()
+            .iter()
+            .filter(|request| block_append(request))
+            .count();
+        assert_eq!(appends, 1);
+        assert!(
+            setup.summary().contains("총자산 6440000원"),
+            "{}",
+            setup.summary()
+        );
+    }
+
+    #[test]
+    fn a_view_moved_into_columns_on_the_page_is_still_ours() {
+        let setup = Setup::new("columns");
+        assert_clean_run(&setup.sync());
+        let moved = setup.view_named("종목별 손익");
+        setup.notion.move_view_block_under_columns(&moved.id);
+        assert_stable(&setup.sync());
+        assert_eq!(setup.view_named("종목별 손익"), moved);
+        assert_eq!(setup.views().len(), VIEW_NAMES.len());
+        assert!(
+            setup
+                .notion
+                .requests()
+                .iter()
+                .any(|request| request.verb == "GET"
+                    && request.path.starts_with("/v1/blocks/")
+                    && !request.path.ends_with("/children")),
+            "no block lookups"
+        );
+    }
+
+    #[test]
+    fn a_same_name_view_of_another_kind_is_left_alone_and_a_chart_is_made_beside_it() {
+        let setup = Setup::new("retyped");
+        assert_clean_run(&setup.sync());
+        let weights = setup.view_named("종목별 비중");
+        setup
+            .notion
+            .retype_view(&weights.id, "table", &json!({ "type": "table" }));
+        let outcome = setup.sync();
+        assert_clean_run(&outcome);
+        assert!(
+            outcome.stdout.contains(
+                "  대시보드: 요약 블록 갱신, 보기 새로 만든 것 1개, 고친 것 0개, 정리 0개"
+            ),
+            "{}",
+            outcome.stdout
+        );
+        let named: Vec<FakeNotionView> = setup
+            .views()
+            .into_iter()
+            .filter(|view| view.name == "종목별 비중")
+            .collect();
+        assert_eq!(named.len(), 2, "{named:?}");
+        let kept = named
+            .iter()
+            .find(|view| view.id == weights.id)
+            .expect("kept");
+        assert_eq!(kept.kind, "table");
+        assert_eq!(kept.configuration, json!({ "type": "table" }));
+        assert!(named.iter().any(|view| view.kind == "chart"), "{named:?}");
+        assert_stable(&setup.sync());
+    }
+
+    #[test]
+    fn an_uncertain_view_creation_still_leaves_six_views() {
+        let probe = Setup::new("view-probe");
+        assert_clean_run(&probe.sync());
+        let number = position(&probe.notion.requests(), view_create);
+        let setup = Setup::new("view-uncertain");
+        setup
+            .notion
+            .inject(number, FakeNotionFault::AfterApply(500));
+        assert_clean_run(&setup.sync());
+        assert_eq!(sorted_names(&setup.views()), expected_names());
+        assert_eq!(setup.views().len(), VIEW_NAMES.len());
+        let made = setup
+            .notion
+            .requests()
+            .iter()
+            .filter(|request| view_create(request))
+            .count();
+        assert_eq!(made, VIEW_NAMES.len());
+        assert_stable(&setup.sync());
+    }
+
+    #[test]
+    fn a_same_name_view_on_another_page_is_left_alone() {
+        let setup = Setup::new("other-page");
+        assert_clean_run(&setup.sync());
+        let other = setup.notion.add_child_page(TEST_PAGE, "내 정리");
+        let table = setup.view_named("쏠림 표");
+        setup.notion.copy_view_block_onto(&table.id, &other);
+        let copied = setup.notion.page_views(&other);
+        assert_eq!(copied.len(), 1, "{copied:?}");
+        setup.notion.set_view_configuration(
+            &copied[0].id,
+            &json!({ "type": "table", "wrap_cells": true }),
+        );
+        let before = setup.notion.page_views(&other);
+        assert_stable(&setup.sync());
+        assert_eq!(setup.notion.page_views(&other), before);
+        assert_eq!(setup.view_named("쏠림 표"), table);
+    }
+
+    #[test]
+    fn a_view_without_a_name_is_skipped_without_failing_the_survey() {
+        let setup = Setup::new("nameless");
+        assert_clean_run(&setup.sync());
+        let table = setup.view_named("쏠림 표");
+        setup.notion.add_nameless_view(&table.id);
+        assert_stable(&setup.sync());
+        assert_eq!(setup.view_named("쏠림 표"), table);
+        let nameless = setup
+            .views()
+            .into_iter()
+            .filter(|view| view.name.is_empty())
+            .count();
+        assert_eq!(nameless, 1);
+    }
 }

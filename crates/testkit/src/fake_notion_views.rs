@@ -44,6 +44,15 @@ pub(crate) struct FakeContainer {
     pub(crate) title: String,
     pub(crate) created_time: String,
     pub(crate) trashed: FakeTrash,
+    pub(crate) holder: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct FakeHolder {
+    pub(crate) id: String,
+    pub(crate) page: String,
+    pub(crate) above: Option<String>,
+    pub(crate) created_time: String,
 }
 
 #[derive(Debug, Clone)]
@@ -70,6 +79,7 @@ pub(crate) struct FakeWorkspace {
     pub(crate) pages: Vec<FakePage>,
     pub(crate) blocks: Vec<FakeBlock>,
     pub(crate) containers: Vec<FakeContainer>,
+    pub(crate) holders: Vec<FakeHolder>,
     pub(crate) views: Vec<FakeStoredView>,
     pub(crate) refusal: Option<u16>,
     pub(crate) echo: FakeViewEcho,
@@ -182,7 +192,9 @@ impl FakeWorkspace {
             self.containers
                 .iter()
                 .filter(|container| {
-                    container.page == page && container.trashed == FakeTrash::Active
+                    container.page == page
+                        && container.trashed == FakeTrash::Active
+                        && container.holder.is_none()
                 })
                 .map(|container| {
                     (
@@ -192,8 +204,40 @@ impl FakeWorkspace {
                     )
                 }),
         );
+        items.extend(
+            self.holders
+                .iter()
+                .filter(|holder| holder.page == page && holder.above.is_none())
+                .map(|holder| {
+                    (
+                        holder.created_time.clone(),
+                        json!({ "object": "block", "id": holder.id, "created_time": holder.created_time,
+                                "type": "column_list", "column_list": {}, "has_children": true }),
+                    )
+                }),
+        );
         items.sort_by(|left, right| left.0.cmp(&right.0));
         items.into_iter().map(|(_time, item)| item).collect()
+    }
+
+    pub(crate) fn block(&self, id: &str) -> Option<Value> {
+        if let Some(holder) = self.holders.iter().find(|holder| holder.id == id) {
+            let (kind, parent) = holder.above.as_ref().map_or_else(
+                || {
+                    (
+                        "column_list",
+                        json!({ "type": "page_id", "page_id": holder.page }),
+                    )
+                },
+                |above| ("column", json!({ "type": "block_id", "block_id": above })),
+            );
+            return Some(json!({ "object": "block", "id": holder.id, "type": kind,
+                                "parent": parent, kind: {}, "has_children": true }));
+        }
+        self.blocks.iter().find(|block| block.id == id).map(|block| {
+            json!({ "object": "block", "id": block.id, "type": "callout",
+                    "parent": { "type": "page_id", "page_id": block.page }, "callout": block.callout })
+        })
     }
 
     pub(crate) fn update_block(&mut self, id: &str, body: &Value) -> Answer {
@@ -214,8 +258,12 @@ impl FakeWorkspace {
             .iter()
             .find(|container| container.id == id)
             .map(|container| {
+                let parent = container.holder.as_ref().map_or_else(
+                    || json!({ "type": "page_id", "page_id": container.page }),
+                    |holder| json!({ "type": "block_id", "block_id": holder }),
+                );
                 json!({ "object": "database", "id": container.id,
-                    "parent": { "type": "page_id", "page_id": container.page },
+                    "parent": parent,
                     "in_trash": container.trashed == FakeTrash::Trashed,
                     "data_sources": [{ "id": container.source, "name": container.title }] })
             })
@@ -264,6 +312,7 @@ impl FakeWorkspace {
             title: String::from(source.1),
             created_time: String::from(stamp.created_time),
             trashed: FakeTrash::Active,
+            holder: None,
         });
     }
 
@@ -335,7 +384,7 @@ impl FakeWorkspace {
 }
 
 pub(crate) fn view_json(view: &FakeNotionView) -> Value {
-    json!({
+    let mut shown = json!({
         "object": "view",
         "id": view.id,
         "parent": { "type": "database_id", "database_id": view.database },
@@ -348,7 +397,13 @@ pub(crate) fn view_json(view: &FakeNotionView) -> Value {
         "created_time": view.created_time,
         "last_edited_time": view.created_time,
         "url": format!("https://www.notion.so/{}", view.id),
-    })
+    });
+    if view.name.is_empty()
+        && let Some(fields) = shown.as_object_mut()
+    {
+        let _nameless = fields.remove("name");
+    }
+    shown
 }
 
 fn encoded(text: &str) -> String {

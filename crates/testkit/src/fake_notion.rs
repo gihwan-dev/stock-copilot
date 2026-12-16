@@ -13,11 +13,13 @@ pub use crate::fake_notion_state::{
     FakeTrash,
 };
 use crate::fake_notion_state::{FakeState, Reply};
+use crate::fake_notion_views::FakeHolder;
 pub use crate::fake_notion_views::FakeViewEcho;
 use crate::fake_notion_views::FakeWorkspace;
 pub use crate::fake_notion_views::{FAKE_VIEWS_VERSION, FakeNotionView};
 
 const RUNNING: u8 = 0;
+const USER_CALLOUT_FIRST_TIME: &str = "2026-12-14T00:00:00.000Z";
 const STOPPING: u8 = 1;
 
 #[derive(Debug)]
@@ -311,22 +313,165 @@ impl FakeNotion {
 
     #[must_use]
     pub fn callouts(&self, page: &str) -> Vec<String> {
-        locked(&self.state)
+        self.callout_blocks(page)
+            .into_iter()
+            .map(|(_id, text)| text)
+            .collect()
+    }
+
+    #[must_use]
+    pub fn callout_blocks(&self, page: &str) -> Vec<(String, String)> {
+        let state = locked(&self.state);
+        let mut found: Vec<(String, String, String)> = state
             .workspace
             .blocks
             .iter()
             .filter(|block| block.page == page)
             .map(|block| {
-                block
+                let text = block
                     .callout
                     .get("rich_text")
                     .and_then(Value::as_array)
                     .into_iter()
                     .flatten()
                     .filter_map(|item| item.pointer("/text/content").and_then(Value::as_str))
-                    .collect()
+                    .collect();
+                (block.created_time.clone(), block.id.clone(), text)
             })
+            .collect();
+        found.sort_by(|left, right| left.0.cmp(&right.0));
+        found
+            .into_iter()
+            .map(|(_time, id, text)| (id, text))
             .collect()
+    }
+
+    pub fn add_user_callout_first(&self, page: &str, text: &str) {
+        self.add_user_callout(page, text, Some(USER_CALLOUT_FIRST_TIME));
+    }
+
+    pub fn add_user_callout_last(&self, page: &str, text: &str) {
+        self.add_user_callout(page, text, None);
+    }
+
+    fn add_user_callout(&self, page: &str, text: &str, at: Option<&str>) {
+        let mut state = locked(&self.state);
+        let (id, now) = state.stamp_now();
+        let callout =
+            serde_json::json!({ "rich_text": [{ "type": "text", "text": { "content": text } }] });
+        state.workspace.add_callout(
+            page,
+            &callout,
+            crate::fake_notion_views::Stamp {
+                id: &id,
+                created_time: at.unwrap_or(now.as_str()),
+            },
+        );
+    }
+
+    pub fn delete_block(&self, block_id: &str) {
+        locked(&self.state)
+            .workspace
+            .blocks
+            .retain(|block| block.id != block_id);
+    }
+
+    #[must_use]
+    pub fn add_child_page(&self, parent: &str, title: &str) -> String {
+        let mut state = locked(&self.state);
+        let (id, at) = state.stamp_now();
+        let _reply = state.workspace.add_page(
+            parent,
+            title,
+            crate::fake_notion_views::Stamp {
+                id: &id,
+                created_time: &at,
+            },
+        );
+        id
+    }
+
+    pub fn move_view_block_under_columns(&self, view_id: &str) {
+        let mut state = locked(&self.state);
+        let Some(database) = state
+            .workspace
+            .view(view_id)
+            .map(|view| view.database.clone())
+        else {
+            return;
+        };
+        let Some(page) = state
+            .workspace
+            .containers
+            .iter()
+            .find(|container| container.id == database)
+            .map(|container| container.page.clone())
+        else {
+            return;
+        };
+        let (row, row_time) = state.stamp_now();
+        let (column, column_time) = state.stamp_now();
+        state.workspace.holders.push(FakeHolder {
+            id: row.clone(),
+            page: page.clone(),
+            above: None,
+            created_time: row_time,
+        });
+        state.workspace.holders.push(FakeHolder {
+            id: column.clone(),
+            page,
+            above: Some(row),
+            created_time: column_time,
+        });
+        if let Some(container) = state
+            .workspace
+            .containers
+            .iter_mut()
+            .find(|container| container.id == database)
+        {
+            container.holder = Some(column);
+        }
+    }
+
+    pub fn set_view_filter(&self, view_id: &str, filter: &Value) {
+        self.change_view(view_id, |view| view.filter = filter.clone());
+    }
+
+    pub fn retype_view(&self, view_id: &str, kind: &str, configuration: &Value) {
+        self.change_view(view_id, |view| {
+            view.kind = String::from(kind);
+            view.configuration = configuration.clone();
+        });
+    }
+
+    fn change_view(&self, view_id: &str, change: impl FnOnce(&mut FakeNotionView)) {
+        let mut state = locked(&self.state);
+        if let Some(stored) = state
+            .workspace
+            .views
+            .iter_mut()
+            .find(|stored| stored.view.id == view_id)
+        {
+            change(&mut stored.view);
+        }
+    }
+
+    pub fn add_nameless_view(&self, view_id: &str) {
+        let mut state = locked(&self.state);
+        let Some(original) = state.workspace.view(view_id).cloned() else {
+            return;
+        };
+        let (id, created) = state.stamp_now();
+        let _reply = state.workspace.add_view(FakeNotionView {
+            id,
+            name: String::new(),
+            kind: String::from("table"),
+            configuration: serde_json::json!({ "type": "table" }),
+            filter: Value::Null,
+            sorts: serde_json::json!([]),
+            created_time: created,
+            ..original
+        });
     }
 
     #[must_use]
@@ -360,6 +505,23 @@ impl FakeNotion {
     }
 
     pub fn copy_view_block(&self, view_id: &str) {
+        let page = {
+            let state = locked(&self.state);
+            state.workspace.view(view_id).and_then(|view| {
+                state
+                    .workspace
+                    .containers
+                    .iter()
+                    .find(|container| container.id == view.database)
+                    .map(|container| container.page.clone())
+            })
+        };
+        if let Some(found) = page {
+            self.copy_view_block_onto(view_id, &found);
+        }
+    }
+
+    pub fn copy_view_block_onto(&self, view_id: &str, page: &str) {
         let mut state = locked(&self.state);
         let Some(original) = state.workspace.view(view_id).cloned() else {
             return;
@@ -375,7 +537,7 @@ impl FakeNotion {
         };
         let (container_id, at) = state.stamp_now();
         state.workspace.add_container(
-            &container.page,
+            page,
             (&container.source, &container.title),
             crate::fake_notion_views::Stamp {
                 id: &container_id,
