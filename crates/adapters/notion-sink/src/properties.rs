@@ -40,6 +40,17 @@ impl PropertyKind {
             Self::Url => json!({ "url": {} }),
         }
     }
+
+    pub(crate) const fn type_name(self) -> &'static str {
+        match self {
+            Self::Title => "title",
+            Self::RichText => "rich_text",
+            Self::Number | Self::Won => "number",
+            Self::Select => "select",
+            Self::Date => "date",
+            Self::Url => "url",
+        }
+    }
 }
 
 fn bounded(text: &str) -> Result<&str, PropertyError> {

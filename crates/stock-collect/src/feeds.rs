@@ -465,7 +465,7 @@ fn store_rows(dir: &Path, rows: &mut [Row]) -> Vec<Option<Counts>> {
             row.file,
             &row.records,
             Completeness::Partial,
-            &BTreeSet::new(),
+            (&BTreeSet::new(), &BTreeSet::new()),
         ) {
             Ok(found) => counts.push(Some(found)),
             Err(_error) => {

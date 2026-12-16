@@ -4,7 +4,7 @@ use application::{RowCount, SinkFailure, SinkTable};
 use serde_json::{Map, Value, json};
 
 use crate::http::{CallError, NotionHttp, SERVER_RETRIES, Verb};
-use crate::schema::{added_columns, renamed_columns, schema};
+use crate::schema::{added_columns, column_kinds, renamed_columns, schema};
 use crate::sink::NotionPageId;
 use crate::wire::{Pager, child_database_title, notion_id, results};
 
@@ -161,6 +161,7 @@ pub(crate) struct Evolved {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum EvolveFailure {
+    Check(SinkFailure),
     Rename(SinkFailure),
     Add(SinkFailure),
 }
@@ -190,8 +191,24 @@ pub(crate) async fn evolve_columns(
     }
     let source = data_source(http, database_id)
         .await
-        .map_err(EvolveFailure::Rename)?;
+        .map_err(EvolveFailure::Check)?;
     evolve_in_source(http, table, &source).await
+}
+
+fn checked_names(table: SinkTable, found: &Value) -> Result<BTreeSet<String>, SinkFailure> {
+    let properties = found
+        .get("properties")
+        .and_then(Value::as_object)
+        .ok_or(SinkFailure::InvalidResponse)?;
+    let mistyped = column_kinds(table).into_iter().any(|(name, kind)| {
+        properties.get(name).is_some_and(|property| {
+            property.get("type").and_then(Value::as_str) != Some(kind.type_name())
+        })
+    });
+    if mistyped {
+        return Err(SinkFailure::ColumnTypeMismatch);
+    }
+    Ok(properties.keys().cloned().collect())
 }
 
 pub(crate) async fn evolve_in_source(
@@ -205,18 +222,12 @@ pub(crate) async fn evolve_in_source(
     }
     let url = http
         .url(&format!("/v1/data_sources/{source}"))
-        .map_err(EvolveFailure::Rename)?;
+        .map_err(EvolveFailure::Check)?;
     let found = http
         .call(Verb::Get, &url, None)
         .await
-        .map_err(EvolveFailure::Rename)?;
-    let mut names: BTreeSet<String> = found
-        .get("properties")
-        .and_then(Value::as_object)
-        .ok_or(EvolveFailure::Rename(SinkFailure::InvalidResponse))?
-        .keys()
-        .cloned()
-        .collect();
+        .map_err(EvolveFailure::Check)?;
+    let mut names = checked_names(table, &found).map_err(EvolveFailure::Check)?;
     let mut evolved = Evolved::default();
     for (old, new) in renamed_columns(table) {
         if names.contains(*new) || !names.contains(*old) {

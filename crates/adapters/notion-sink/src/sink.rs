@@ -146,6 +146,7 @@ impl CollectSink for NotionSink {
         let mut added = RowCount::default();
         let mut unrenamed = BTreeMap::new();
         let mut unadded = BTreeMap::new();
+        let mut unchecked = BTreeMap::new();
         let mut uncreated = BTreeMap::new();
         for table in SinkTable::ALL {
             let step = match directory.get(&table) {
@@ -168,6 +169,10 @@ impl CollectSink for NotionSink {
                     uncreated.insert(table, failure);
                     Columns::Uncreated
                 }
+                Step::Evolved(Err(EvolveFailure::Check(failure))) => {
+                    unchecked.insert(table, failure);
+                    Columns::Unrenamed
+                }
                 Step::Evolved(Err(EvolveFailure::Rename(failure))) => {
                     unrenamed.insert(table, failure);
                     Columns::Unrenamed
@@ -186,6 +191,7 @@ impl CollectSink for NotionSink {
             added,
             unrenamed,
             unadded,
+            unchecked,
             uncreated,
         })
     }

@@ -9,6 +9,20 @@ pub const LEGACY_TRADE_TIME_PROPERTY: &str = "체결 시각";
 pub(crate) const ACCOUNT_PROPERTY: &str = "계좌";
 pub const CASH_PROPERTY: &str = "주문 가능 현금(원)";
 pub const LEGACY_CASH_PROPERTY: &str = "예수금(원)";
+pub const WEIGHT_PROPERTY: &str = "총자산 대비 비중(%)";
+pub const LEGACY_WEIGHT_PROPERTY: &str = "비중(%)";
+pub(crate) const MAX_HOLDING_PROPERTY: &str = "최대 종목 비중(보유 대비, %)";
+pub(crate) const TOP3_PROPERTY: &str = "상위 3종목 합(보유 대비, %)";
+pub(crate) const MAX_SECTOR_PROPERTY: &str = "최대 섹터 비중(보유 대비, %)";
+
+const HOLDING_RENAMED: [(&str, &str); 1] = [(LEGACY_WEIGHT_PROPERTY, WEIGHT_PROPERTY)];
+
+const SUMMARY_RENAMED: [(&str, &str); 4] = [
+    (LEGACY_CASH_PROPERTY, CASH_PROPERTY),
+    ("최대 종목 비중(%)", MAX_HOLDING_PROPERTY),
+    ("상위 3종목 합(%)", TOP3_PROPERTY),
+    ("최대 섹터 비중(%)", MAX_SECTOR_PROPERTY),
+];
 
 const HOLDING_COLUMNS: [(&str, PropertyKind); 16] = [
     (KEY_PROPERTY, Title),
@@ -24,7 +38,7 @@ const HOLDING_COLUMNS: [(&str, PropertyKind); 16] = [
     ("매입금액(원)", Won),
     ("원화 손익", Won),
     ("손익률(%)", Number),
-    ("비중(%)", Number),
+    (WEIGHT_PROPERTY, Number),
     ("종목", Select),
     ("쏠림", Select),
 ];
@@ -41,9 +55,9 @@ const SUMMARY_COLUMNS: [(&str, PropertyKind); 18] = [
     ("평가 손익(원)", Won),
     ("실현 손익(원)", Won),
     ("수익률(%)", Number),
-    ("최대 종목 비중(%)", Number),
-    ("상위 3종목 합(%)", Number),
-    ("최대 섹터 비중(%)", Number),
+    (MAX_HOLDING_PROPERTY, Number),
+    (TOP3_PROPERTY, Number),
+    (MAX_SECTOR_PROPERTY, Number),
     ("HHI", Number),
     ("실효 종목 수", Number),
     ("쏠림 상태", Select),
@@ -147,13 +161,11 @@ pub(crate) fn columns(table: SinkTable) -> Vec<(&'static str, PropertyKind)> {
 pub(crate) const fn renamed_columns(table: SinkTable) -> &'static [(&'static str, &'static str)] {
     match table {
         SinkTable::Transactions => &[(LEGACY_TRADE_TIME_PROPERTY, TRADE_TIME_PROPERTY)],
-        SinkTable::AccountSummaries => &[(LEGACY_CASH_PROPERTY, CASH_PROPERTY)],
-        SinkTable::CurrentHoldings
-        | SinkTable::HoldingSnapshots
-        | SinkTable::Disclosures
-        | SinkTable::News
-        | SinkTable::DailyPrices
-        | SinkTable::RunLog => &[],
+        SinkTable::AccountSummaries => &SUMMARY_RENAMED,
+        SinkTable::CurrentHoldings | SinkTable::HoldingSnapshots => &HOLDING_RENAMED,
+        SinkTable::Disclosures | SinkTable::News | SinkTable::DailyPrices | SinkTable::RunLog => {
+            &[]
+        }
     }
 }
 
@@ -184,4 +196,26 @@ pub fn column_names(table: SinkTable) -> Vec<&'static str> {
         .into_iter()
         .map(|(name, _kind)| name)
         .collect()
+}
+
+pub(crate) fn column_kinds(table: SinkTable) -> Vec<(&'static str, PropertyKind)> {
+    let mut kinds = columns(table);
+    for (old, new) in renamed_columns(table) {
+        let found = kinds
+            .iter()
+            .find(|(name, _kind)| name == new)
+            .map(|(_name, kind)| *kind);
+        if let Some(kind) = found {
+            kinds.push((old, kind));
+        }
+    }
+    kinds
+}
+
+#[must_use]
+pub fn column_schema(table: SinkTable, name: &str) -> Option<Value> {
+    column_kinds(table)
+        .into_iter()
+        .find(|(column, _kind)| *column == name)
+        .map(|(_column, kind)| kind.schema())
 }

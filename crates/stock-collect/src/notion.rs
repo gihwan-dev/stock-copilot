@@ -7,7 +7,8 @@ use std::sync::Arc;
 
 use application::{
     Clock, CollectBatch, CollectRecord, CollectSink, LoadOutcome, LoadReport, PreparedTables,
-    RowCount, RunOutcome, RunRecord, SinkTable, SinkTarget, TableCounts, TableLoad, load_collected,
+    RowCount, RunOutcome, RunRecord, SinkFailure, SinkTable, SinkTarget, TableCounts, TableLoad,
+    load_collected,
 };
 use domain::Timestamp;
 use notion_sink::{NotionEndpoint, NotionSink, NotionToken, PaceClock, outgoing_texts};
@@ -175,6 +176,28 @@ pub(crate) enum Readiness {
     Unloadable,
 }
 
+fn unchecked_line(table: SinkTable, failure: SinkFailure) -> String {
+    match failure {
+        SinkFailure::ColumnTypeMismatch => {
+            format!(
+                "노션 DB '{table}'의 열을 점검하다 멈췄습니다. {failure} 이 표에는 싣지 않습니다."
+            )
+        }
+        SinkFailure::Unauthorized
+        | SinkFailure::ParentNotFound
+        | SinkFailure::TablesMissing
+        | SinkFailure::RateLimited
+        | SinkFailure::ServiceTrouble
+        | SinkFailure::Unreachable
+        | SinkFailure::Rejected
+        | SinkFailure::InvalidResponse
+        | SinkFailure::DuplicateTables
+        | SinkFailure::InvalidRecord => format!(
+            "노션 DB '{table}'의 열을 점검하지 못했습니다. {failure} 다시 실행하면 마저 점검합니다."
+        ),
+    }
+}
+
 fn prepared_exit<Err: Write>(tables: &PreparedTables, err: &mut Err) -> CollectExit {
     for (table, failure) in &tables.uncreated {
         write_line(
@@ -183,6 +206,9 @@ fn prepared_exit<Err: Write>(tables: &PreparedTables, err: &mut Err) -> CollectE
                 "노션 DB '{table}'를 만들지 못했습니다. {failure} 다시 실행하면 마저 만듭니다."
             ),
         );
+    }
+    for (table, failure) in &tables.unchecked {
+        write_line(err, &unchecked_line(*table, *failure));
     }
     for (table, failure) in &tables.unrenamed {
         write_line(
@@ -200,7 +226,11 @@ fn prepared_exit<Err: Write>(tables: &PreparedTables, err: &mut Err) -> CollectE
             ),
         );
     }
-    if tables.unrenamed.is_empty() && tables.unadded.is_empty() && tables.uncreated.is_empty() {
+    if tables.unrenamed.is_empty()
+        && tables.unadded.is_empty()
+        && tables.unchecked.is_empty()
+        && tables.uncreated.is_empty()
+    {
         CollectExit::Success
     } else {
         CollectExit::NotionFailed

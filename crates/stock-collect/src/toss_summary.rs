@@ -169,13 +169,15 @@ pub(crate) fn sector_assignments(
     let catalog = SectorCatalog::from_response(Vec::new(), at).ok()?;
     let mut unique = BTreeMap::new();
     for entry in entries {
-        if let InstrumentMasterEntry::Available(master) = entry
-            && let Ok(assignment) = sector_assignment_from_compositions(master, &catalog, &[])
-        {
-            let _first = unique
-                .entry(assignment.instrument().clone())
-                .or_insert(assignment);
-        }
+        let assignment = match entry {
+            InstrumentMasterEntry::Available(master) => {
+                sector_assignment_from_compositions(master, &catalog, &[]).ok()?
+            }
+            InstrumentMasterEntry::Unavailable { .. } => continue,
+        };
+        let _first = unique
+            .entry(assignment.instrument().clone())
+            .or_insert(assignment);
     }
     SectorAssignments::try_new(unique.into_values().collect()).ok()
 }
@@ -252,10 +254,18 @@ pub(crate) struct AccountInputs {
     pub(crate) usd: BuyingPower,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Gap {
+    Whole,
+    NoRate,
+    Unweighed,
+}
+
 #[derive(Debug, Clone)]
 pub(crate) struct Calculated {
     pub(crate) allocation: Allocation,
     pub(crate) summary: SummaryFigures,
+    pub(crate) gap: Gap,
 }
 
 fn cash_krw(inputs: &AccountInputs, rate: Option<FxRate>) -> Option<Money> {
@@ -287,7 +297,12 @@ fn max_sector(allocation: &Allocation) -> Option<String> {
     let largest = sectors
         .entries()
         .iter()
-        .filter(|entry| *entry.key() != AllocationSector::Cash)
+        .filter(|entry| match entry.key() {
+            AllocationSector::Cash => false,
+            AllocationSector::EtfFund
+            | AllocationSector::Classified(_)
+            | AllocationSector::Unclassified => true,
+        })
         .max_by(|left, right| left.weight().compare(right.weight()))?;
     units_percent(largest.display())
 }
@@ -301,7 +316,7 @@ fn complete<T>(total: &Total<T>) -> Option<&T> {
 
 fn valuation_figures(
     inputs: &AccountInputs,
-    valuation: &PortfolioValuation,
+    (valuation, reported): (&PortfolioValuation, &PortfolioValuation),
     rate: Option<FxRate>,
     figures: &mut SummaryFigures,
 ) {
@@ -314,7 +329,7 @@ fn valuation_figures(
     figures.total_market_value_krw = market.and_then(won);
     figures.cash_krw = cash.and_then(won);
     figures.total_assets_krw = assets.and_then(won);
-    let unrealized = unrealized_summary(valuation).total().ok();
+    let unrealized = unrealized_summary(reported).total().ok();
     figures.unrealized_pnl_krw = unrealized.and_then(|found| won(found.profit()));
     figures.return_rate = unrealized.and_then(|found| return_percent(found.rate()));
 }
@@ -333,19 +348,38 @@ fn concentration_figures(allocation: &Allocation, figures: &mut SummaryFigures) 
     )));
 }
 
+fn gap_of(inputs: &AccountInputs, rate: Option<FxRate>, allocation: &Allocation) -> Gap {
+    let need = rate_need(&inputs.holdings, inputs.reported, Some(inputs.usd));
+    match (need, rate, inputs.holdings.is_empty()) {
+        (RateNeed::Needed, None, _) => Gap::NoRate,
+        (_, _, true) => Gap::Whole,
+        (RateNeed::Needed, Some(_), false) | (RateNeed::Unneeded, _, false) => {
+            match allocation.assets().instruments() {
+                Ok(_) => Gap::Whole,
+                Err(_) => Gap::Unweighed,
+            }
+        }
+    }
+}
+
 pub(crate) fn calculate(
     inputs: &AccountInputs,
     rate: Option<FxRate>,
     sectors: &SectorAssignments,
 ) -> Option<Calculated> {
-    let mut portfolio = Portfolio::new(inputs.holdings.clone(), inputs.krw, inputs.usd).ok()?;
-    if let Some(reported) = inputs.reported {
-        portfolio = portfolio.with_reported(reported);
-    }
-    let valuation = portfolio.evaluate(rate);
-    let allocation = Allocation::new(&valuation, sectors);
+    let plain = Portfolio::new(inputs.holdings.clone(), inputs.krw, inputs.usd)
+        .ok()?
+        .evaluate(rate);
+    let reported = match inputs.reported {
+        Some(found) => Portfolio::new(inputs.holdings.clone(), inputs.krw, inputs.usd)
+            .ok()?
+            .with_reported(found)
+            .evaluate(rate),
+        None => plain.clone(),
+    };
+    let allocation = Allocation::new(&plain, sectors);
     let mut summary = SummaryFigures::default();
-    valuation_figures(inputs, &valuation, rate, &mut summary);
+    valuation_figures(inputs, (&plain, &reported), rate, &mut summary);
     concentration_figures(&allocation, &mut summary);
     summary.daily_pnl_krw = daily_krw(inputs.reported, rate).and_then(won);
     if let Some(used) = rate {
@@ -358,8 +392,10 @@ pub(crate) fn calculate(
         );
         summary.fx_as_of = kst_instant(used.as_of());
     }
+    let gap = gap_of(inputs, rate, &allocation);
     Some(Calculated {
         allocation,
         summary,
+        gap,
     })
 }

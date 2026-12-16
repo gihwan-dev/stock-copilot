@@ -309,7 +309,9 @@ async fn opened(
             let _evolved = evolve_in_source(http, table, &source)
                 .await
                 .map_err(|failure| match failure {
-                    EvolveFailure::Rename(cause) | EvolveFailure::Add(cause) => cause,
+                    EvolveFailure::Check(cause)
+                    | EvolveFailure::Rename(cause)
+                    | EvolveFailure::Add(cause) => cause,
                 })?;
         }
         Rename::Skip => {}

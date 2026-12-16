@@ -39,7 +39,8 @@ use crate::toss_store::{
     Completeness, Counts, LabelBook, LabelFailure, Prune, Store, StoreFailure, prepare_dir,
 };
 use crate::toss_summary::{
-    AccountInputs, Calculated, RateNeed, calculate, holding_figures, rate_need, sector_assignments,
+    AccountInputs, Calculated, Gap, RateNeed, calculate, holding_figures, rate_need,
+    sector_assignments,
 };
 use crate::toss_support::{
     CollectAuthority, CollectIssuer, LiveClock, QuietRenewal, collect_instrument_id, market_word,
@@ -51,6 +52,7 @@ const RECONCILE_DAYS: u64 = 88;
 const SETTLEMENT_LEAD_DAYS: u64 = 7;
 const CANDLE_DAYS: u64 = 30;
 const RATE_MAX_AGE_DAYS: u64 = 3;
+const RATE_LEAD_SECONDS: u64 = 600;
 
 pub struct TossRuntime {
     pub home: Option<PathBuf>,
@@ -90,6 +92,7 @@ pub enum Failure {
     LabelsLost,
     AccountMatch,
     NoRate,
+    Unweighed,
 }
 
 impl fmt::Display for Failure {
@@ -109,6 +112,7 @@ impl fmt::Display for Failure {
             Self::LabelsLost => "계좌 이름표 분실",
             Self::AccountMatch => "계좌번호 일치",
             Self::NoRate => "환율 없음",
+            Self::Unweighed => "비중 계산 못 함",
         })
     }
 }
@@ -201,6 +205,7 @@ enum Note {
     BeforeClose,
     Unconfirmed,
     Repaired,
+    RateHeld,
 }
 
 impl Note {
@@ -211,6 +216,7 @@ impl Note {
             Self::BeforeClose => "장 마감 전",
             Self::Unconfirmed => "확인 못 함",
             Self::Repaired => "손상 복구",
+            Self::RateHeld => "환율 없어 스냅샷 보류",
         }
     }
 }
@@ -224,6 +230,7 @@ struct Outcome {
     notes: BTreeMap<Note, usize>,
     prunes: Vec<Prune>,
     carry: BTreeSet<String>,
+    drafts: BTreeSet<String>,
 }
 
 impl Outcome {
@@ -236,6 +243,7 @@ impl Outcome {
             notes: BTreeMap::new(),
             prunes: Vec::new(),
             carry: BTreeSet::new(),
+            drafts: BTreeSet::new(),
         }
     }
 
@@ -411,6 +419,21 @@ struct AccountRead {
     facts: AccountFacts,
 }
 
+impl AccountRead {
+    fn rate_need(&self) -> RateNeed {
+        match &self.holdings {
+            Some((holdings, reported)) => rate_need(holdings, Some(*reported), self.usd),
+            None => rate_need(&[], None, self.usd),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Snapshots {
+    Write,
+    HoldBack,
+}
+
 struct HoldingsPass {
     holdings: Outcome,
     account: Outcome,
@@ -442,7 +465,10 @@ impl HoldingsPass {
         };
         let snapshot = line
             .map(|value| snapshot_record(&date, label, &value))
-            .filter(|value| accepted(OutFile::HoldingSnapshot, value) == Acceptance::Accepted);
+            .filter(|value| match accepted(OutFile::HoldingSnapshot, value) {
+                Acceptance::Accepted => true,
+                Acceptance::Refused => false,
+            });
         (close, snapshot)
     }
 
@@ -472,9 +498,9 @@ impl HoldingsPass {
     fn take(
         &mut self,
         holding: &Holding,
-        label: &str,
-        moment: &Moment,
+        (label, moment): (&str, &Moment),
         figures: &HoldingFigures,
+        plan: Snapshots,
     ) -> Option<Value> {
         let line = holding_line(holding, figures);
         let (close, snapshot) = self.snapshot_of(holding, label, moment, line.clone());
@@ -483,12 +509,13 @@ impl HoldingsPass {
             self.holdings.fail(Failure::Rejected);
             return None;
         };
-        match close {
-            Close::Closed(_) => self
+        match (close, plan) {
+            (Close::Closed(_), Snapshots::Write) => self
                 .holdings
                 .push(OutFile::HoldingSnapshot, accepted_snapshot),
-            Close::Open => self.holdings.note(Note::BeforeClose, 1),
-            Close::Unknown => self.holdings.fail(Failure::Upstream),
+            (Close::Closed(_), Snapshots::HoldBack) => self.holdings.note(Note::RateHeld, 1),
+            (Close::Open, _) => self.holdings.note(Note::BeforeClose, 1),
+            (Close::Unknown, _) => self.holdings.fail(Failure::Upstream),
         }
         held(holding)?;
         line
@@ -497,14 +524,14 @@ impl HoldingsPass {
     fn take_all(
         &mut self,
         holdings: &[Holding],
-        label: &str,
-        moment: &Moment,
+        (label, moment): (&str, &Moment),
         figures: &dyn Fn(&Holding) -> HoldingFigures,
+        plan: Snapshots,
     ) -> Option<Vec<Value>> {
         let mut lines = Vec::new();
         let mut coverage = Coverage::Full;
         for holding in holdings {
-            match self.take(holding, label, moment, &figures(holding)) {
+            match self.take(holding, (label, moment), &figures(holding), plan) {
                 Some(line) => lines.push(line),
                 None => coverage = Coverage::Missing,
             }
@@ -518,10 +545,7 @@ impl HoldingsPass {
     fn rate_need(&self) -> RateNeed {
         self.reads
             .iter()
-            .map(|read| match &read.holdings {
-                Some((holdings, reported)) => rate_need(holdings, Some(*reported), read.usd),
-                None => rate_need(&[], None, read.usd),
-            })
+            .map(AccountRead::rate_need)
             .fold(RateNeed::Unneeded, RateNeed::with)
     }
 
@@ -530,37 +554,57 @@ impl HoldingsPass {
         read: &AccountRead,
         moment: &Moment,
         figures: &dyn Fn(&Holding) -> HoldingFigures,
-    ) {
+        plan: Snapshots,
+    ) -> Coverage {
         let Some((holdings, _reported)) = &read.holdings else {
-            return;
+            return Coverage::Missing;
         };
-        if let Some(lines) = self.take_all(holdings, &read.label, moment, figures) {
-            let _kept = self.holdings.keep(
-                OutFile::CurrentHoldings,
-                Some(current_record(&moment.as_of, &read.label, &lines)),
-            );
+        match self.take_all(holdings, (&read.label, moment), figures, plan) {
+            Some(lines) => {
+                let _kept = self.holdings.keep(
+                    OutFile::CurrentHoldings,
+                    Some(current_record(&moment.as_of, &read.label, &lines)),
+                );
+                Coverage::Full
+            }
+            None => Coverage::Missing,
         }
+    }
+
+    fn summary_row(&mut self, read: &AccountRead, moment: &Moment, calculated: &Calculated) {
+        let record = summary_record(&moment.date, &read.label, &calculated.summary);
+        match calculated.gap {
+            Gap::Whole => {}
+            Gap::NoRate => self.account.fail(Failure::NoRate),
+            Gap::Unweighed => self.account.fail(Failure::Unweighed),
+        }
+        match (calculated.gap, key_of(OutFile::AccountSummary, &record)) {
+            (Gap::NoRate | Gap::Unweighed, Some(key)) => {
+                let _fresh = self.account.drafts.insert(key);
+            }
+            (Gap::Whole, _) | (_, None) => {}
+        }
+        let _summary = self.account.keep(OutFile::AccountSummary, Some(record));
     }
 
     fn account_rows(
         &mut self,
         read: &AccountRead,
         moment: &Moment,
-        calculated: Option<&Calculated>,
+        (calculated, listed): (Option<&Calculated>, Coverage),
     ) {
         match read.received {
-            Coverage::Full => {
-                let _kept = self.account.keep(
-                    OutFile::Account,
-                    Some(account_record(&moment.as_of, &read.label, &read.facts)),
-                );
-                let summary = calculated
-                    .map(|found| summary_record(&moment.date, &read.label, &found.summary));
-                if summary.is_some() {
-                    let _summary = self.account.keep(OutFile::AccountSummary, summary);
-                }
-            }
-            Coverage::Missing => {}
+            Coverage::Full => {}
+            Coverage::Missing => return,
+        }
+        let _kept = self.account.keep(
+            OutFile::Account,
+            Some(account_record(&moment.as_of, &read.label, &read.facts)),
+        );
+        match (calculated, listed) {
+            (Some(found), Coverage::Full) => self.summary_row(read, moment, found),
+            (Some(_), Coverage::Missing) => self.account.fail(Failure::Rejected),
+            (None, _) => self.account.fail(Failure::Shape),
         }
     }
 
@@ -581,10 +625,14 @@ impl HoldingsPass {
                 ),
                 (None, _, _) | (_, None, _) | (_, _, None) => None,
             };
+            let plan = match (read.rate_need(), rate) {
+                (RateNeed::Needed, None) => Snapshots::HoldBack,
+                (RateNeed::Needed, Some(_)) | (RateNeed::Unneeded, _) => Snapshots::Write,
+            };
             let allocation = calculated.as_ref().map(|found| &found.allocation);
             let figures = |holding: &Holding| holding_figures(holding, rate, allocation, sectors);
-            self.current(read, moment, &figures);
-            self.account_rows(read, moment, calculated.as_ref());
+            let listed = self.current(read, moment, &figures, plan);
+            self.account_rows(read, moment, (calculated.as_ref(), listed));
         }
     }
 }
@@ -977,7 +1025,8 @@ async fn account_sources(
                 | Failure::NoAccount
                 | Failure::LabelsLost
                 | Failure::AccountMatch
-                | Failure::NoRate => Failure::Upstream,
+                | Failure::NoRate
+                | Failure::Unweighed => Failure::Upstream,
             };
             Sources::Failed(vec![
                 Outcome::failed(Source::Holdings, failure),
@@ -1293,7 +1342,7 @@ fn withdraw_cancelled(store: &mut Store, prunes: &[Prune]) -> Result<usize, Stor
             OutFile::TransactionCancel,
             &evidence,
             Completeness::Partial,
-            &BTreeSet::new(),
+            (&BTreeSet::new(), &BTreeSet::new()),
         )?;
     }
     store.prune(OutFile::Transaction, prunes)
@@ -1326,7 +1375,12 @@ fn store_outcomes(dir: &Path, outcomes: Vec<Outcome>, guard: Option<&AccountNumb
                 (None, Completeness::Partial) => continue,
                 (None, Completeness::Whole) => Vec::new(),
             };
-            match store.save(file, &records, completeness, &outcome.carry) {
+            match store.save(
+                file,
+                &records,
+                completeness,
+                (&outcome.carry, &outcome.drafts),
+            ) {
                 Ok(counts) => {
                     let _previous = saved.insert(file, counts);
                 }
@@ -1503,7 +1557,14 @@ fn parsed_rate(body: &[u8], now: Timestamp) -> Result<FxRate, Failure> {
     let oldest = days(RATE_MAX_AGE_DAYS)
         .and_then(|span| now.checked_sub(span).ok())
         .ok_or(Failure::Unavailable)?;
-    if rate.as_of() < oldest {
+    let latest = TimeSpan::try_new(
+        SpanSeconds::new(RATE_LEAD_SECONDS),
+        domain::Nanosecond::new(0),
+    )
+    .ok()
+    .and_then(|span| now.checked_add(span).ok())
+    .ok_or(Failure::Unavailable)?;
+    if rate.as_of() < oldest || rate.as_of() > latest {
         return Err(Failure::NoRate);
     }
     Ok(rate)

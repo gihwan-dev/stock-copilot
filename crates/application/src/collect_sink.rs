@@ -237,6 +237,7 @@ pub struct PreparedTables {
     pub added: RowCount,
     pub unrenamed: BTreeMap<SinkTable, SinkFailure>,
     pub unadded: BTreeMap<SinkTable, SinkFailure>,
+    pub unchecked: BTreeMap<SinkTable, SinkFailure>,
     pub uncreated: BTreeMap<SinkTable, SinkFailure>,
 }
 
@@ -252,6 +253,7 @@ pub enum SinkFailure {
     InvalidResponse,
     DuplicateTables,
     InvalidRecord,
+    ColumnTypeMismatch,
 }
 
 impl fmt::Display for SinkFailure {
@@ -275,6 +277,9 @@ impl fmt::Display for SinkFailure {
                 "같은 제목의 노션 DB가 둘 이상 있습니다. 하나만 남기고 다시 실행하세요."
             }
             Self::InvalidRecord => "기록 값을 노션 속성으로 바꾸지 못했습니다.",
+            Self::ColumnTypeMismatch => {
+                "이름은 같지만 종류(숫자·선택·날짜 등)가 다른 열이 있습니다. 그 열의 종류를 맞추거나 이름을 바꾼 뒤 다시 실행하세요."
+            }
         })
     }
 }
