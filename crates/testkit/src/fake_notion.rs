@@ -13,6 +13,8 @@ pub use crate::fake_notion_state::{
     FakeTrash,
 };
 use crate::fake_notion_state::{FakeState, Reply};
+pub use crate::fake_notion_views::{FAKE_VIEWS_VERSION, FakeNotionView};
+use crate::fake_notion_views::{FakeWorkspace, view_json};
 
 const RUNNING: u8 = 0;
 const STOPPING: u8 = 1;
@@ -145,6 +147,7 @@ impl FakeNotion {
             query_lag: 0,
             hidden: BTreeMap::new(),
             select_spacing: FakeSelectSpacing::Exact,
+            workspace: FakeWorkspace::default(),
         }));
         let stop = Arc::new(AtomicU8::new(RUNNING));
         let shared = Arc::clone(&state);
@@ -292,6 +295,120 @@ impl FakeNotion {
             .into_iter()
             .filter(|row| row.trashed == FakeTrash::Active)
             .collect()
+    }
+
+    #[must_use]
+    pub fn pages(&self, parent: &str, title: &str) -> Vec<(String, FakeTrash)> {
+        locked(&self.state)
+            .workspace
+            .pages
+            .iter()
+            .filter(|page| page.parent == parent && page.title == title)
+            .map(|page| (page.id.clone(), page.trashed))
+            .collect()
+    }
+
+    #[must_use]
+    pub fn callouts(&self, page: &str) -> Vec<String> {
+        locked(&self.state)
+            .workspace
+            .blocks
+            .iter()
+            .filter(|block| block.page == page)
+            .map(|block| {
+                block
+                    .callout
+                    .get("rich_text")
+                    .and_then(Value::as_array)
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|item| item.pointer("/text/content").and_then(Value::as_str))
+                    .collect()
+            })
+            .collect()
+    }
+
+    #[must_use]
+    pub fn page_views(&self, page: &str) -> Vec<FakeNotionView> {
+        let state = locked(&self.state);
+        let containers: Vec<String> = state
+            .workspace
+            .containers
+            .iter()
+            .filter(|container| container.page == page && container.trashed == FakeTrash::Active)
+            .map(|container| container.id.clone())
+            .collect();
+        state
+            .workspace
+            .live_views(&std::collections::BTreeSet::new())
+            .into_iter()
+            .filter(|view| containers.contains(&view.database))
+            .cloned()
+            .collect()
+    }
+
+    pub fn trash_view_block(&self, view_id: &str) {
+        let mut state = locked(&self.state);
+        let container = state
+            .workspace
+            .view(view_id)
+            .map(|view| view.database.clone());
+        if let Some(found) = container {
+            let _trashed = state.workspace.trash_container(&found);
+        }
+    }
+
+    pub fn copy_view_block(&self, view_id: &str) {
+        let mut state = locked(&self.state);
+        let Some(original) = state.workspace.view(view_id).cloned() else {
+            return;
+        };
+        let Some(container) = state
+            .workspace
+            .containers
+            .iter()
+            .find(|container| container.id == original.database)
+            .cloned()
+        else {
+            return;
+        };
+        let (container_id, at) = state.stamp_now();
+        state.workspace.add_container(
+            &container.page,
+            (&container.source, &container.title),
+            crate::fake_notion_views::Stamp {
+                id: &container_id,
+                created_time: &at,
+            },
+        );
+        let (id, created) = state.stamp_now();
+        let _reply = state.workspace.add_view(FakeNotionView {
+            id,
+            database: container_id,
+            created_time: created,
+            ..original
+        });
+    }
+
+    pub fn set_view_configuration(&self, view_id: &str, configuration: &Value) {
+        let mut state = locked(&self.state);
+        if let Some(stored) = state
+            .workspace
+            .views
+            .iter_mut()
+            .find(|stored| stored.view.id == view_id)
+        {
+            stored.view.configuration = configuration.clone();
+        }
+    }
+
+    pub fn refuse_views(&self, status: Option<u16>) {
+        locked(&self.state).workspace.refusal = status;
+    }
+
+    #[must_use]
+    pub fn view_json(&self, view_id: &str) -> Option<Value> {
+        locked(&self.state).workspace.view(view_id).map(view_json)
     }
 }
 

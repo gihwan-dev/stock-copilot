@@ -1,6 +1,12 @@
 use std::collections::BTreeMap;
 
+use std::collections::BTreeSet;
+
 use serde_json::{Map, Value, json};
+
+use crate::fake_notion_views::{
+    Answer, FAKE_VIEWS_VERSION, FakeNotionView, FakeWorkspace, Stamp, unknown_ids, view_json,
+};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FakeNotionRequest {
@@ -98,6 +104,7 @@ pub(crate) struct FakeState {
     pub(crate) query_lag: u32,
     pub(crate) hidden: BTreeMap<String, u32>,
     pub(crate) select_spacing: FakeSelectSpacing,
+    pub(crate) workspace: FakeWorkspace,
 }
 
 fn hex_value(byte: u8) -> Option<u8> {
@@ -272,14 +279,31 @@ impl FakeState {
             trashed: FakeTrash::Active,
         };
         self.databases.push(database.clone());
+        let view_id = self.next_id();
+        let stamp = created_time(self.counter);
+        self.workspace.add_view(FakeNotionView {
+            id: view_id,
+            database: database.id.clone(),
+            data_source: database.source.clone(),
+            name: String::from("표"),
+            kind: String::from("table"),
+            configuration: json!({ "type": "table" }),
+            filter: Value::Null,
+            sorts: json!([]),
+            created_time: stamp,
+        });
         database
     }
 
     fn children(&self, page: &str, path: &str) -> Reply {
+        let start = self.cursor_index(query_value(path, "start_cursor").as_deref());
+        if self.workspace.page(page).is_some() {
+            return Reply::ok(self.page_of(self.workspace.page_children(page), start));
+        }
         if !self.parents.iter().any(|parent| parent == page) {
             return Reply::error(404, "object_not_found");
         }
-        let blocks: Vec<Value> = self
+        let mut blocks: Vec<Value> = self
             .databases
             .iter()
             .filter(|database| database.parent == page && database.trashed == FakeTrash::Active)
@@ -293,11 +317,14 @@ impl FakeState {
                 })
             })
             .collect();
-        let start = self.cursor_index(query_value(path, "start_cursor").as_deref());
+        blocks.extend(self.workspace.child_pages(page));
         Reply::ok(self.page_of(blocks, start))
     }
 
     fn database(&self, id: &str) -> Reply {
+        if let Some(container) = self.workspace.container(id) {
+            return Reply::ok(container);
+        }
         self.databases
             .iter()
             .find(|database| database.id == id)
@@ -532,7 +559,193 @@ impl FakeState {
         })
     }
 
+    pub(crate) fn stamp_now(&mut self) -> (String, String) {
+        self.stamp()
+    }
+
+    fn stamp(&mut self) -> (String, String) {
+        let id = self.next_id();
+        (id, created_time(self.counter))
+    }
+
+    fn create_child_page(&mut self, parent: &str, body: &Value) -> Reply {
+        if !self.parents.iter().any(|known| known == parent)
+            && self.workspace.page(parent).is_none()
+        {
+            return Reply::error(404, "object_not_found");
+        }
+        let title: String = body
+            .pointer("/properties/title/title/0/text/content")
+            .and_then(Value::as_str)
+            .map_or_else(String::new, String::from);
+        let (id, at) = self.stamp();
+        let reply = self.workspace.add_page(
+            parent,
+            &title,
+            Stamp {
+                id: &id,
+                created_time: &at,
+            },
+        );
+        self.append_callouts(&id, body);
+        Reply::ok(reply)
+    }
+
+    fn append_callouts(&mut self, page: &str, body: &Value) {
+        let callouts: Vec<Value> = body
+            .get("children")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(|child| child.get("callout").cloned())
+            .collect();
+        for callout in callouts {
+            let (id, at) = self.stamp();
+            self.workspace.add_callout(
+                page,
+                &callout,
+                Stamp {
+                    id: &id,
+                    created_time: &at,
+                },
+            );
+        }
+    }
+
+    fn append_children(&mut self, page: &str, body: &Value) -> Reply {
+        if self.workspace.page(page).is_none() {
+            return Reply::error(404, "object_not_found");
+        }
+        self.append_callouts(page, body);
+        Reply::ok(
+            json!({ "object": "list", "results": [], "has_more": false, "next_cursor": null }),
+        )
+    }
+
+    fn answer(answer: Answer) -> Reply {
+        match answer {
+            Answer::Ok(value) => Reply::ok(value),
+            Answer::Missing => Reply::error(404, "object_not_found"),
+            Answer::Invalid => Reply::error(400, "validation_error"),
+        }
+    }
+
+    fn trashed_databases(&self) -> BTreeSet<String> {
+        self.databases
+            .iter()
+            .filter(|database| database.trashed == FakeTrash::Trashed)
+            .map(|database| database.id.clone())
+            .collect()
+    }
+
+    fn source_ids(&self, source: &str) -> Option<(BTreeSet<String>, String)> {
+        let database = self
+            .databases
+            .iter()
+            .find(|database| database.source == source)?;
+        let ids = database
+            .schema
+            .as_object()
+            .into_iter()
+            .flatten()
+            .map(|(name, config)| Self::property_id(name, config))
+            .collect();
+        Some((ids, database.title.clone()))
+    }
+
+    fn create_view(&mut self, body: &Value) -> Reply {
+        let text = |pointer: &str| {
+            body.pointer(pointer)
+                .and_then(Value::as_str)
+                .map(String::from)
+        };
+        let (Some(source), Some(name), Some(kind), Some(page)) = (
+            text("/data_source_id"),
+            text("/name"),
+            text("/type"),
+            text("/create_database/parent/page_id"),
+        ) else {
+            return Reply::error(400, "validation_error");
+        };
+        let Some((known, title)) = self.source_ids(&source) else {
+            return Reply::error(404, "object_not_found");
+        };
+        if self.workspace.page(&page).is_none() {
+            return Reply::error(404, "object_not_found");
+        }
+        let configuration = body.get("configuration").cloned().unwrap_or(Value::Null);
+        let typed = configuration
+            .get("type")
+            .and_then(Value::as_str)
+            .is_none_or(|found| found == kind);
+        if !typed || unknown_ids(&configuration, &known).is_none() {
+            return Reply::error(400, "validation_error");
+        }
+        let (container, at) = self.stamp();
+        self.workspace.add_container(
+            &page,
+            (&source, &title),
+            Stamp {
+                id: &container,
+                created_time: &at,
+            },
+        );
+        let (id, created) = self.stamp();
+        Reply::ok(self.workspace.add_view(FakeNotionView {
+            id,
+            database: container,
+            data_source: source,
+            name,
+            kind,
+            configuration,
+            filter: body.get("filter").cloned().unwrap_or(Value::Null),
+            sorts: body.get("sorts").cloned().unwrap_or_else(|| json!([])),
+            created_time: created,
+        }))
+    }
+
+    fn list_views(&self, path: &str) -> Reply {
+        let Some(source) = query_value(path, "data_source_id") else {
+            return Reply::error(400, "validation_error");
+        };
+        let trashed = self.trashed_databases();
+        let items: Vec<Value> = self
+            .workspace
+            .live_views(&trashed)
+            .into_iter()
+            .filter(|view| view.data_source == source)
+            .map(|view| json!({ "object": "view", "id": view.id }))
+            .collect();
+        let start = self.cursor_index(query_value(path, "start_cursor").as_deref());
+        Reply::ok(self.page_of(items, start))
+    }
+
+    fn views_route(&mut self, method: &str, parts: &[&str], path: &str, body: &Value) -> Reply {
+        if let Some(status) = self.workspace.refusal {
+            return Reply::error(status, "validation_error");
+        }
+        let trashed = self.trashed_databases();
+        match (method, parts) {
+            ("GET", []) => self.list_views(path),
+            ("POST", []) => self.create_view(body),
+            ("GET", [id]) => self.workspace.view(id).map_or_else(
+                || Reply::error(404, "object_not_found"),
+                |view| Reply::ok(view_json(view)),
+            ),
+            ("PATCH", [id]) => Self::answer(self.workspace.patch_view(id, body)),
+            ("DELETE", [id]) => Self::answer(self.workspace.delete_view(id, &trashed)),
+            _ => Reply::error(400, "invalid_request_url"),
+        }
+    }
+
     fn create_page(&mut self, body: &Value) -> Reply {
+        if let Some(page) = body
+            .pointer("/parent/page_id")
+            .and_then(Value::as_str)
+            .map(String::from)
+        {
+            return self.create_child_page(&page, body);
+        }
         let Some(source) = body
             .pointer("/parent/data_source_id")
             .and_then(Value::as_str)
@@ -597,6 +810,11 @@ impl FakeState {
     }
 
     fn patch_database(&mut self, id: &str, body: &Value) -> Reply {
+        if body.get("in_trash").and_then(Value::as_bool) == Some(true)
+            && let Some(container) = self.workspace.trash_container(id)
+        {
+            return Reply::ok(container);
+        }
         let Some(database) = self.databases.iter_mut().find(|database| database.id == id) else {
             return Reply::error(404, "object_not_found");
         };
@@ -672,6 +890,7 @@ impl FakeState {
         let expected = format!("Bearer {}", self.token);
         let authorized = request.authorization.as_deref() == Some(expected.as_str());
         let versioned = request.notion_version.is_some();
+        let version = request.notion_version.clone();
         let method = request.verb.clone();
         let path = request.path.clone();
         let body: Value = match serde_json::from_str(&request.body) {
@@ -688,7 +907,17 @@ impl FakeState {
         if !versioned {
             return Reply::error(400, "missing_version");
         }
-        let reply = self.route(&method, &path, &body);
+        let reply = match path.strip_prefix("/v1/views") {
+            Some(_rest) if version.as_deref() != Some(FAKE_VIEWS_VERSION) => {
+                Reply::error(400, "missing_version")
+            }
+            Some(rest) => {
+                let route = rest.split_once('?').map_or(rest, |(route, _query)| route);
+                let parts: Vec<&str> = route.split('/').filter(|part| !part.is_empty()).collect();
+                self.views_route(&method, &parts, &path, &body)
+            }
+            None => self.route(&method, &path, &body),
+        };
         match self.applied_fault() {
             Some(status) => Reply::error(status, "injected_after_apply"),
             None => reply,
@@ -705,6 +934,8 @@ impl FakeState {
             ("POST", ["v1", "data_sources", source, "query"]) => self.query(source, body),
             ("POST", ["v1", "pages"]) => self.create_page(body),
             ("PATCH", ["v1", "pages", id]) => self.patch_page(id, body),
+            ("PATCH", ["v1", "blocks", page, "children"]) => self.append_children(page, body),
+            ("PATCH", ["v1", "blocks", id]) => Self::answer(self.workspace.update_block(id, body)),
             ("PATCH", ["v1", "databases", id]) => self.patch_database(id, body),
             ("GET", ["v1", "data_sources", source]) => self.data_source(source),
             ("PATCH", ["v1", "data_sources", source]) => self.patch_data_source(source, body),
