@@ -2,6 +2,7 @@ pub mod account_guard;
 mod check_env;
 pub mod cli;
 pub mod config;
+mod dashboard;
 pub mod env;
 pub mod exit;
 pub mod feeds;
