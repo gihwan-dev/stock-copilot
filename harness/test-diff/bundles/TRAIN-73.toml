@@ -1,0 +1,19 @@
+task = "TRAIN-73"
+base_commit = "c15d5c59bb662df73d0b0a9af978c0fe87ee3938"
+merge_head = "01f6d9b7a9f8bd95fb028c4bce1b99e67e8810c4"
+reason = "SC-2c(PR #128) 계좌 대시보드: 가짜 노션에 페이지·블록·콜아웃·보기 API 흉내를 더하려고 FakeNotion·FakeState에 메서드와 필드를 추가했다. 기존 메서드의 동작은 바꾸지 않았고(add_database가 기본 표 보기를 함께 만드는 것만 추가), 기존 테스트 파일은 바뀌지 않았으며 기존 테스트 전부가 그대로 통과한다. 3회차 독립 리뷰·비판(docs/reviews/SC-2c.md)에서 약화 없음 확인."
+findings = [
+  "test-diff:support-modified:testkit fake_notion::impl impl FakeNotion",
+  "test-diff:support-modified:testkit fake_notion_state::impl impl FakeState",
+  "test-diff:support-modified:testkit fake_notion_state::struct FakeState",
+]
+
+[[file]]
+path = "crates/testkit/src/fake_notion.rs"
+before_sha256 = "936b09bba0894205fd2930b47efb60657d09520da3373e14cff7d5e43e7b83f9"
+after_sha256 = "8c0cdf4937168a10bc7663a5bf630c224968fd74ca909dac337b0318a7a3aa17"
+
+[[file]]
+path = "crates/testkit/src/fake_notion_state.rs"
+before_sha256 = "3031cc82835541f4eec68901e3d8763763137e74b07a7b44cde8593743e1b8d5"
+after_sha256 = "6f3a6cf97832441cc297bc04468bfa4135571a71214fbc73bfbcbd6d6ce3b214"
