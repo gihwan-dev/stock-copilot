@@ -24,6 +24,7 @@ use serde_json::Value;
 
 use crate::account_guard::{AccountNumbers, Mention, Origin};
 use crate::cli::TossOptions;
+use crate::dashboard::{AccountState, AccountStates};
 use crate::env::{CollectEnvVar, EnvSource};
 use crate::exit::CollectExit;
 use crate::notion::{CollectPlatform, WallClock};
@@ -444,9 +445,27 @@ struct HoldingsPass {
     coverage: Coverage,
     closes: BTreeMap<&'static str, Close>,
     reads: Vec<AccountRead>,
+    states: AccountStates,
 }
 
 impl HoldingsPass {
+    fn stale<I: IntoIterator<Item = Failure>>(&mut self, label: &str, failures: I) {
+        let entry = self
+            .states
+            .entry(label.to_owned())
+            .or_insert_with(|| AccountState::Stale(BTreeSet::new()));
+        match entry {
+            AccountState::Stale(found) => found.extend(failures),
+            AccountState::Fresh => *entry = AccountState::Stale(failures.into_iter().collect()),
+        }
+    }
+
+    fn fresh(&mut self, label: &str) {
+        self.states
+            .entry(label.to_owned())
+            .or_insert(AccountState::Fresh);
+    }
+
     fn close_of(&self, instrument: Option<&HeldInstrument>) -> Close {
         instrument
             .and_then(|found| self.closes.get(found.market))
@@ -622,10 +641,12 @@ impl HoldingsPass {
                 self.snapshots(rows.snapshots, Snapshots::Write);
                 self.holdings.push(OutFile::CurrentHoldings, current);
                 self.account.push(OutFile::AccountSummary, record);
+                self.fresh(&read.label);
             }
             (Coverage::Full, true, None)
             | (Coverage::Full, false, _)
             | (Coverage::Missing, _, _) => {
+                self.stale(&read.label, found.iter().copied());
                 self.snapshots(rows.snapshots, Snapshots::Skip);
                 for failure in found {
                     self.account.fail(failure);
@@ -727,6 +748,7 @@ async fn holdings(
         coverage: Coverage::Full,
         closes,
         reads: Vec::new(),
+        states: AccountStates::new(),
     };
     for entry in list {
         let mut read = AccountRead {
@@ -747,12 +769,14 @@ async fn holdings(
             Err(error) => {
                 pass.holdings.fail(error.into());
                 pass.account.fail(error.into());
+                pass.stale(&entry.label, [error.into()]);
                 pass.coverage = Coverage::Missing;
                 read.received = Coverage::Missing;
             }
         }
         for failure in cash(reader, &entry.id, &mut read).await {
             pass.account.fail(failure);
+            pass.stale(&entry.label, [failure]);
             read.received = Coverage::Missing;
         }
         pass.reads.push(read);
@@ -1199,7 +1223,7 @@ async fn gather(
     reader: &Reader,
     moment: &Moment,
     (book, listing, recorded): (Result<LabelBook, Failure>, Listing, Recorded),
-) -> Vec<Outcome> {
+) -> (Vec<Outcome>, AccountStates) {
     let calendar = calendars(reader, moment.now).await;
     let sources = if calendar.outcome.failures.contains(&Failure::Denied) {
         Sources::Failed(
@@ -1225,7 +1249,7 @@ async fn gather(
         ),
         Denial::Allowed => instruments(reader, recorded).await,
     };
-    let mut outcomes = match sources {
+    let (mut outcomes, states) = match sources {
         Sources::Read(read) => {
             let ReadSources {
                 mut pass,
@@ -1243,13 +1267,19 @@ async fn gather(
                 ),
             );
             pass.build(moment, rate, (sectors.as_ref(), &cover));
-            vec![pass.holdings, pass.account, trades, prices]
+            let HoldingsPass {
+                holdings,
+                account,
+                states,
+                ..
+            } = pass;
+            (vec![holdings, account, trades, prices], states)
         }
-        Sources::Failed(found) => found,
+        Sources::Failed(found) => (found, AccountStates::new()),
     };
     outcomes.push(master);
     outcomes.push(calendar.outcome);
-    outcomes
+    (outcomes, states)
 }
 
 fn fail<Err: Write>(err: &mut Err, message: &str, exit: CollectExit) -> CollectExit {
@@ -1570,6 +1600,26 @@ pub(crate) enum Screen {
 pub(crate) struct Checked {
     pub(crate) guard: AccountNumbers,
     pub(crate) folder: PathBuf,
+    pub(crate) accounts: AccountStates,
+}
+
+fn settled_states(mut states: AccountStates, lines: &[Line]) -> AccountStates {
+    let lost: BTreeSet<Failure> = lines
+        .iter()
+        .filter(|line| line.source == Source::Account)
+        .flat_map(|line| line.failures.iter().copied())
+        .filter(|failure| [Failure::Storage, Failure::AccountMatch].contains(failure))
+        .collect();
+    if lost.is_empty() {
+        return states;
+    }
+    for state in states.values_mut() {
+        match state {
+            AccountState::Fresh => *state = AccountState::Stale(lost.clone()),
+            AccountState::Stale(found) => found.extend(lost.iter().copied()),
+        }
+    }
+    states
 }
 
 #[derive(Debug)]
@@ -1725,7 +1775,7 @@ async fn screened_gather(
     moment: &Moment,
     dir: &Path,
     screen: Screen,
-) -> (Vec<Outcome>, Option<AccountNumbers>) {
+) -> (Vec<Outcome>, AccountStates, Option<AccountNumbers>) {
     let found = match screen {
         Screen::Off => Ok((Listing::Ask, None)),
         Screen::Fetch => account_numbers(reader, moment.now)
@@ -1739,16 +1789,15 @@ async fn screened_gather(
                 Ok(keys) => Recorded::Known(keys),
                 Err(StoreFailure) => Recorded::Unreadable,
             };
-            (
-                gather(reader, moment, (book, listing, recorded)).await,
-                numbers,
-            )
+            let (outcomes, states) = gather(reader, moment, (book, listing, recorded)).await;
+            (outcomes, states, numbers)
         }
         Err(failure) => (
             Source::ALL
                 .map(|source| Outcome::failed(source, failure))
                 .into_iter()
                 .collect(),
+            AccountStates::new(),
             None,
         ),
     }
@@ -1806,7 +1855,7 @@ pub(crate) fn toss_stage<E: EnvSource, P: CollectPlatform, Out: Write, Err: Writ
         as_of,
         date,
     };
-    let (outcomes, guard) =
+    let (outcomes, states, guard) =
         runtime.block_on(screened_gather(&reader, &moment, &prepared.out_dir, screen));
     let lines = store_outcomes(&prepared.out_dir, outcomes, guard.as_ref());
     for line in &lines {
@@ -1824,6 +1873,7 @@ pub(crate) fn toss_stage<E: EnvSource, P: CollectPlatform, Out: Write, Err: Writ
         checked: guard.map(|found| Checked {
             guard: found,
             folder: prepared.out_dir,
+            accounts: settled_states(states, &lines),
         }),
     }
 }

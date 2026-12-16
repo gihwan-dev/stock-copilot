@@ -2,6 +2,7 @@ use std::io::Write;
 use std::path::PathBuf;
 
 use crate::cli::{FeedsOptions, SyncOptions, TossOptions};
+use crate::dashboard::DashboardPlan;
 use crate::env::EnvSource;
 use crate::exit::CollectExit;
 use crate::feeds::feeds_stage;
@@ -79,18 +80,24 @@ fn checked_stages<E: EnvSource, P: CollectPlatform, Out: Write, Err: Write>(
         .into_iter()
         .flatten()
         .collect();
-    let (prepared, readiness) = prepare(notion, (options.target, Mistypes::Defer), out, err);
-    let load = match readiness {
-        Readiness::Loadable => load_folders(
-            notion,
-            options.target,
-            (&folders, Some(&checked.guard)),
-            out,
-            err,
-        ),
-        Readiness::Unloadable => prepared,
+    let prepared = prepare(notion, (options.target, Mistypes::Defer), out, err);
+    let load = match prepared.readiness {
+        Readiness::Loadable => {
+            let plan = DashboardPlan {
+                prepared: prepared.dashboard,
+                accounts: &checked.accounts,
+            };
+            load_folders(
+                notion,
+                options.target,
+                (&folders, Some(&checked.guard), Some(&plan)),
+                out,
+                err,
+            )
+        }
+        Readiness::Unloadable => prepared.exit,
     };
-    [feeds.exit, prepared, load]
+    [feeds.exit, prepared.exit, load]
 }
 
 pub(crate) fn sync<E: EnvSource, P: CollectPlatform, Out: Write, Err: Write>(

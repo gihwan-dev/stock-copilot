@@ -11,16 +11,23 @@ use application::{
     load_collected,
 };
 use domain::Timestamp;
-use notion_sink::{NotionEndpoint, NotionSink, NotionToken, PaceClock, outgoing_texts};
+use notion_sink::{
+    DashboardPrepared, NotionEndpoint, NotionSink, NotionToken, PaceClock, SummaryLines,
+    outgoing_texts,
+};
 
 use crate::account_guard::{AccountNumbers, Mention, Origin, guard_shape};
 use crate::cli::{NotionInitOptions, NotionLoadFromOptions, NotionLoadOptions};
 use crate::config::{ConfigError, default_path, read_config};
+use crate::dashboard::{
+    BlockResult, DashboardPlan, Health, Held as BlockHeld, block_message, health, note,
+    prepared_messages, summary_lines,
+};
 use crate::env::{CollectEnvVar, EnvSource};
 use crate::exit::CollectExit;
 use crate::records::{parse_jsonl, parse_line};
 use crate::secret_store::EnvSecretStore;
-use crate::toss_records::OutFile;
+use crate::toss_records::{OutFile, kst_instant};
 use crate::write_line;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -151,8 +158,7 @@ pub(crate) fn notion_init<E: EnvSource, P: CollectPlatform, Out: Write, Err: Wri
         Ok(context) => context,
         Err(exit) => return exit,
     };
-    let (exit, _readiness) = prepare(&context, (options.target, Mistypes::Report), out, err);
-    exit
+    prepare(&context, (options.target, Mistypes::Report), out, err).exit
 }
 
 fn write_tables<Out: Write>(tables: &PreparedTables, out: &mut Out) -> std::io::Result<()> {
@@ -256,34 +262,63 @@ fn prepared_exit<Err: Write>(
     }
 }
 
+#[derive(Debug)]
+pub(crate) struct Prepared {
+    pub(crate) exit: CollectExit,
+    pub(crate) readiness: Readiness,
+    pub(crate) dashboard: Option<DashboardPrepared>,
+}
+
+fn dashboard_exit<Err: Write>(prepared: &DashboardPrepared, err: &mut Err) -> CollectExit {
+    let messages = prepared_messages(prepared);
+    for message in &messages {
+        write_line(err, message);
+    }
+    if messages.is_empty() {
+        CollectExit::Success
+    } else {
+        CollectExit::NotionFailed
+    }
+}
+
 pub(crate) fn prepare<Out: Write, Err: Write>(
     context: &Context,
     (target, mistypes): (SinkTarget, Mistypes),
     out: &mut Out,
     err: &mut Err,
-) -> (CollectExit, Readiness) {
+) -> Prepared {
+    let unloadable = |exit| Prepared {
+        exit,
+        readiness: Readiness::Unloadable,
+        dashboard: None,
+    };
     match context
         .runtime
         .block_on(context.sink.prepare_tables(target))
     {
         Ok(tables) => {
-            if write_tables(&tables, out).is_ok() {
-                (prepared_exit(&tables, mistypes, err), Readiness::Loadable)
-            } else {
-                (
-                    fail(
-                        err,
-                        "표준 출력에 결과를 기록하지 못했습니다.",
-                        CollectExit::OutputFailed,
-                    ),
-                    Readiness::Unloadable,
-                )
+            if write_tables(&tables, out).is_err() {
+                return unloadable(fail(
+                    err,
+                    "표준 출력에 결과를 기록하지 못했습니다.",
+                    CollectExit::OutputFailed,
+                ));
+            }
+            let exit = prepared_exit(&tables, mistypes, err);
+            let dashboard = context
+                .runtime
+                .block_on(context.sink.prepare_dashboard(target));
+            let shown = dashboard_exit(&dashboard, err);
+            Prepared {
+                exit: match standing(exit) {
+                    Standing::Clean => shown,
+                    Standing::OutputLost | Standing::Troubled => exit,
+                },
+                readiness: Readiness::Loadable,
+                dashboard: Some(dashboard),
             }
         }
-        Err(failure) => (
-            fail(err, &failure.to_string(), CollectExit::NotionFailed),
-            Readiness::Unloadable,
-        ),
+        Err(failure) => unloadable(fail(err, &failure.to_string(), CollectExit::NotionFailed)),
     }
 }
 
@@ -524,7 +559,25 @@ struct Held {
     dropped: usize,
 }
 
+fn summaries_of(records: &[CollectRecord]) -> Vec<CollectRecord> {
+    records
+        .iter()
+        .filter(|record| record.table() == SinkTable::AccountSummaries)
+        .cloned()
+        .collect()
+}
+
 impl Held {
+    fn unread(unreadable: &BTreeMap<OutFile, usize>) -> Self {
+        let mut held = Self::default();
+        for (file, count) in unreadable {
+            if let Some(table) = loaded_table(*file) {
+                held.add(table, *count);
+            }
+        }
+        held
+    }
+
     fn add(&mut self, table: SinkTable, count: usize) {
         let total = self.tables.entry(table).or_insert(0);
         *total = total.saturating_add(count);
@@ -602,18 +655,87 @@ fn write_held_back<Out: Write>(
     Ok(())
 }
 
+#[derive(Debug)]
+struct Refresh<'plan> {
+    prepared: Option<&'plan DashboardPrepared>,
+    lines: Result<SummaryLines, BlockHeld>,
+}
+
+#[derive(Debug)]
+struct Refreshed {
+    block: BlockResult,
+    health: Health,
+}
+
+async fn refresh_block(
+    context: &Context,
+    target: SinkTarget,
+    refresh: &Refresh<'_>,
+) -> BlockResult {
+    let ready = refresh
+        .prepared
+        .and_then(|prepared| prepared.page.ok().map(|_made| ()));
+    match (ready, &refresh.lines) {
+        (None, _) => BlockResult::Unprepared,
+        (Some(()), Err(held)) => BlockResult::Held(*held),
+        (Some(()), Ok(lines)) => match context.sink.refresh_summary(target, lines).await {
+            Ok(()) => BlockResult::Refreshed,
+            Err(failure) => BlockResult::Failed(failure),
+        },
+    }
+}
+
+const fn run_outcome(outcome: RunOutcome, refreshed: Option<&Refreshed>) -> RunOutcome {
+    match (outcome, refreshed) {
+        (
+            RunOutcome::Succeeded,
+            Some(Refreshed {
+                health: Health::Troubled,
+                ..
+            }),
+        ) => RunOutcome::PartiallyFailed,
+        (
+            RunOutcome::Succeeded | RunOutcome::PartiallyFailed | RunOutcome::Failed,
+            Some(_) | None,
+        ) => outcome,
+    }
+}
+
+fn refresh_of<'plan>(
+    plan: &'plan DashboardPlan<'_>,
+    (summaries, guard): (&[CollectRecord], Option<&AccountNumbers>),
+    started: Timestamp,
+) -> Refresh<'plan> {
+    Refresh {
+        prepared: plan.prepared.as_ref(),
+        lines: kst_instant(started).map_or(Err(BlockHeld::Unshaped), |at| {
+            summary_lines(summaries, plan.accounts, &at, guard)
+        }),
+    }
+}
+
 fn load_with_held(
     context: &Context,
     (target, started): (SinkTarget, Timestamp),
-    batch: &CollectBatch,
-    held: &Held,
-) -> LoadOutcome {
+    (batch, held): (&CollectBatch, &Held),
+    refresh: Option<&Refresh<'_>>,
+) -> (LoadOutcome, Option<Refreshed>) {
     context.runtime.block_on(async {
         let load = context
             .sink
             .load_records(target, batch)
             .await
             .map(|report| held.merged_into(report));
+        let refreshed = match refresh {
+            Some(found) => {
+                let block = refresh_block(context, target, found).await;
+                Some(Refreshed {
+                    block,
+                    health: health(found.prepared, block),
+                })
+            }
+            None => None,
+        };
         let (outcome, report) = match &load {
             Ok(report) => (report.outcome(), report.clone()),
             Err(_failure) => (RunOutcome::Failed, LoadReport::default()),
@@ -621,23 +743,64 @@ fn load_with_held(
         let run = RunRecord {
             at: started,
             target,
-            outcome,
+            outcome: run_outcome(outcome, refreshed.as_ref()),
             report,
         };
-        let run_log = context.sink.record_run(target, &run).await;
+        let noted = match (refresh, refreshed.as_ref()) {
+            (Some(found), Some(done)) => Some(note(found.prepared, done.block)),
+            (Some(_) | None, _) => None,
+        };
+        let run_log = context
+            .sink
+            .record_run_noted(target, &run, noted.as_deref())
+            .await;
         let mistyped = context.sink.mistyped_tables(target).await;
-        LoadOutcome {
-            load,
-            run_log,
-            mistyped,
-        }
+        (
+            LoadOutcome {
+                load,
+                run_log,
+                mistyped,
+            },
+            refreshed,
+        )
     })
+}
+
+fn dashboard_finish<Out: Write, Err: Write>(
+    (exit, refresh, refreshed): (CollectExit, Option<&Refresh<'_>>, Option<&Refreshed>),
+    out: &mut Out,
+    err: &mut Err,
+) -> CollectExit {
+    let (Some(found), Some(done)) = (refresh, refreshed) else {
+        return exit;
+    };
+    if writeln!(out, "  {}", note(found.prepared, done.block)).is_err() {
+        return fail(
+            err,
+            "표준 출력에 결과를 기록하지 못했습니다.",
+            CollectExit::OutputFailed,
+        );
+    }
+    if let Some(message) = block_message(done.block) {
+        write_line(err, &message);
+    }
+    match (standing(exit), done.health) {
+        (Standing::Clean, Health::Troubled) => CollectExit::LoadPartiallyFailed,
+        (
+            Standing::Clean | Standing::OutputLost | Standing::Troubled,
+            Health::Whole | Health::Troubled,
+        ) => exit,
+    }
 }
 
 pub(crate) fn load_folders<Out: Write, Err: Write>(
     context: &Context,
     target: SinkTarget,
-    (folders, guard): (&[PathBuf], Option<&AccountNumbers>),
+    (folders, guard, plan): (
+        &[PathBuf],
+        Option<&AccountNumbers>,
+        Option<&DashboardPlan<'_>>,
+    ),
     out: &mut Out,
     err: &mut Err,
 ) -> CollectExit {
@@ -653,13 +816,9 @@ pub(crate) fn load_folders<Out: Write, Err: Write>(
             CollectExit::InputInvalid,
         );
     }
-    let mut held = Held::default();
-    for (file, count) in &unreadable {
-        if let Some(table) = loaded_table(*file) {
-            held.add(table, *count);
-        }
-    }
+    let mut held = Held::unread(&unreadable);
     let records = screened(found, guard, &mut held);
+    let summaries = summaries_of(&records);
     let batch = match CollectBatch::try_new(records) {
         Ok(batch) => batch,
         Err(error) => {
@@ -677,8 +836,15 @@ pub(crate) fn load_folders<Out: Write, Err: Write>(
             CollectExit::ClockUnavailable,
         );
     };
-    let outcome = load_with_held(context, (target, started), &batch, &held);
-    let exit = finish((&outcome, held.outside(&outcome.mistyped)), out, err);
+    let refresh = plan.map(|planned| refresh_of(planned, (&summaries, guard), started));
+    let (outcome, refreshed) = load_with_held(
+        context,
+        (target, started),
+        (&batch, &held),
+        refresh.as_ref(),
+    );
+    let loaded = finish((&outcome, held.outside(&outcome.mistyped)), out, err);
+    let exit = dashboard_finish((loaded, refresh.as_ref(), refreshed.as_ref()), out, err);
     if write_held_back(&unreadable, held.dropped, out).is_err() {
         return fail(
             err,
@@ -709,7 +875,7 @@ pub(crate) fn notion_load_from<E: EnvSource, P: CollectPlatform, Out: Write, Err
     load_folders(
         &context,
         options.target,
-        (std::slice::from_ref(&options.folder), None),
+        (std::slice::from_ref(&options.folder), None, None),
         out,
         err,
     )
