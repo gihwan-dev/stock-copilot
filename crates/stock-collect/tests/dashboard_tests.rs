@@ -1075,7 +1075,7 @@ mod tests {
     }
 
     #[test]
-    fn a_deleted_view_is_rebuilt_alone_a_duplicate_is_folded_and_drift_is_patched() {
+    fn a_deleted_view_is_rebuilt_alone_a_copied_block_is_kept_and_drift_is_patched() {
         let setup = Setup::new("repair");
         assert_clean_run(&setup.sync());
         let before = setup.views();
@@ -1094,13 +1094,17 @@ mod tests {
         assert_clean_run(&outcome);
         assert!(
             outcome.stdout.contains(
-                "  대시보드: 요약 블록 갱신, 보기 새로 만든 것 1개, 고친 것 1개, 정리 1개"
+                "  대시보드: 요약 블록 갱신, 보기 새로 만든 것 1개, 고친 것 1개, 정리 0개"
             ),
             "{}",
             outcome.stdout
         );
         let after = setup.views();
-        assert_eq!(sorted_names(&after), expected_names());
+        let mut names = expected_names();
+        names.push(String::from("쏠림 표"));
+        names.sort();
+        assert_eq!(sorted_names(&after), names);
+        assert_no_trash(&setup);
         assert_eq!(setup.view_named("종목별 비중"), kept_weights);
         assert_eq!(setup.view_named("쏠림 표").id, table.id);
         assert_ne!(setup.view_named("종목별 손익").id, lost.id);
@@ -1108,7 +1112,7 @@ mod tests {
         assert_eq!(repaired.id, drifted.id);
         assert_eq!(repaired.configuration["chart_type"], "donut");
         assert_eq!(repaired.configuration["x_axis"]["property_id"], "id-섹터");
-        assert_eq!(after.len(), before.len());
+        assert_eq!(after.len(), before.len().saturating_add(1));
         let third = setup.sync();
         assert!(
             third
@@ -1604,18 +1608,12 @@ mod tests {
         let setup = Setup::new("columns");
         assert_clean_run(&setup.sync());
         let moved = setup.view_named("종목별 손익");
-        setup.notion.move_view_block_under_columns(&moved.id);
+        setup.notion.nest_view_block(&moved.id, 2);
         assert_stable(&setup.sync());
         assert_eq!(setup.view_named("종목별 손익"), moved);
         assert_eq!(setup.views().len(), VIEW_NAMES.len());
         assert!(
-            setup
-                .notion
-                .requests()
-                .iter()
-                .any(|request| request.verb == "GET"
-                    && request.path.starts_with("/v1/blocks/")
-                    && !request.path.ends_with("/children")),
+            setup.notion.requests().iter().any(block_lookup),
             "no block lookups"
         );
     }
@@ -1708,5 +1706,174 @@ mod tests {
             .filter(|view| view.name.is_empty())
             .count();
         assert_eq!(nameless, 1);
+    }
+
+    fn assert_no_trash(setup: &Setup) {
+        let trashing: Vec<String> = setup
+            .notion
+            .requests()
+            .iter()
+            .filter(|request| request.body.contains("in_trash"))
+            .map(|request| format!("{} {}", request.verb, request.path))
+            .collect();
+        assert_eq!(trashing.len(), 0, "{trashing:?}");
+        for title in ["현재 보유", "계좌 요약", "거래 내역"] {
+            let tables = setup.notion.databases(TEST_PAGE, title);
+            assert_eq!(tables.len(), 1, "{title} {tables:?}");
+            assert_eq!(tables[0].1, FakeTrash::Active, "{title}");
+        }
+    }
+
+    fn block_lookup(request: &FakeNotionRequest) -> bool {
+        let route = request
+            .path
+            .split_once('?')
+            .map_or(request.path.as_str(), |(route, _query)| route);
+        request.verb == "GET" && route.starts_with("/v1/blocks/") && !route.ends_with("/children")
+    }
+
+    #[test]
+    fn a_duplicate_inside_one_linked_table_is_deleted_and_separate_copies_are_kept() {
+        let setup = Setup::new("duplicates");
+        assert_clean_run(&setup.sync());
+        let table = setup.view_named("쏠림 표");
+        let weights = setup.view_named("종목별 비중");
+        setup.notion.copy_view_in_place(&table.id);
+        setup.notion.copy_view_block(&weights.id);
+        let outcome = setup.sync();
+        assert_clean_run(&outcome);
+        assert!(
+            outcome.stdout.contains(
+                "  대시보드: 요약 블록 갱신, 보기 새로 만든 것 0개, 고친 것 0개, 정리 1개"
+            ),
+            "{}",
+            outcome.stdout
+        );
+        let deletes: Vec<FakeNotionRequest> = setup
+            .notion
+            .requests()
+            .into_iter()
+            .filter(|request| request.verb == "DELETE")
+            .collect();
+        assert_eq!(deletes.len(), 1, "{deletes:?}");
+        assert!(deletes[0].path.starts_with("/v1/views/"), "{deletes:?}");
+        let tables: Vec<FakeNotionView> = setup
+            .views()
+            .into_iter()
+            .filter(|view| view.name == "쏠림 표")
+            .collect();
+        assert_eq!(tables, vec![table]);
+        let charts = setup
+            .views()
+            .into_iter()
+            .filter(|view| view.name == "종목별 비중")
+            .count();
+        assert_eq!(charts, 2);
+        assert_no_trash(&setup);
+        assert_stable(&setup.sync());
+        assert_no_trash(&setup);
+    }
+
+    #[test]
+    fn views_of_trashed_linked_tables_are_not_ours_even_when_listed() {
+        let setup = Setup::new("trashed-listed");
+        setup.notion.list_views_of_trashed_databases();
+        assert_clean_run(&setup.sync());
+        let lost = setup.view_named("종목별 손익");
+        setup.notion.trash_view_block(&lost.id);
+        let outcome = setup.sync();
+        assert_clean_run(&outcome);
+        assert!(
+            outcome.stdout.contains(
+                "  대시보드: 요약 블록 갱신, 보기 새로 만든 것 1개, 고친 것 0개, 정리 0개"
+            ),
+            "{}",
+            outcome.stdout
+        );
+        let rebuilt = setup.view_named("종목별 손익");
+        assert_ne!(rebuilt.id, lost.id);
+        assert_eq!(sorted_names(&setup.views()), expected_names());
+        assert_stable(&setup.sync());
+        assert_stable(&setup.sync());
+    }
+
+    #[test]
+    fn a_view_three_blocks_deep_is_ours_and_four_deep_is_not() {
+        let setup = Setup::new("depth-three");
+        assert_clean_run(&setup.sync());
+        let deep = setup.view_named("종목별 손익");
+        setup.notion.nest_view_block(&deep.id, 3);
+        let before = setup.notion.requests().len();
+        assert_stable(&setup.sync());
+        let lookups = setup
+            .notion
+            .requests()
+            .iter()
+            .skip(before)
+            .filter(|request| block_lookup(request))
+            .count();
+        assert_eq!(lookups, 3);
+        assert_eq!(setup.view_named("종목별 손익"), deep);
+
+        let deeper = Setup::new("depth-four");
+        assert_clean_run(&deeper.sync());
+        let buried = deeper.view_named("종목별 손익");
+        deeper.notion.nest_view_block(&buried.id, 4);
+        let start = deeper.notion.requests().len();
+        let outcome = deeper.sync();
+        assert_clean_run(&outcome);
+        assert!(
+            outcome.stdout.contains(
+                "  대시보드: 요약 블록 갱신, 보기 새로 만든 것 1개, 고친 것 0개, 정리 0개"
+            ),
+            "{}",
+            outcome.stdout
+        );
+        let deeper_lookups = deeper
+            .notion
+            .requests()
+            .iter()
+            .skip(start)
+            .filter(|request| block_lookup(request))
+            .count();
+        assert_eq!(deeper_lookups, 3);
+        let named: Vec<FakeNotionView> = deeper
+            .views()
+            .into_iter()
+            .filter(|view| view.name == "종목별 손익")
+            .collect();
+        assert_eq!(named.len(), 2, "{named:?}");
+        assert!(named.contains(&buried), "{named:?}");
+        assert_no_trash(&deeper);
+    }
+
+    #[test]
+    fn view_notes_hide_free_text_in_view_settings() {
+        let setup = Setup::new("notes-caption").logging_views();
+        assert_clean_run(&setup.sync());
+        let weights = setup.view_named("종목별 비중");
+        let mut configuration = weights.configuration.clone();
+        configuration["caption"] = json!(format!("계좌 {ACCOUNT_SEPARATED}"));
+        setup
+            .notion
+            .set_view_configuration(&weights.id, &configuration);
+        assert_stable(&setup.sync());
+        let notes = note_lines(&setup);
+        let last = notes
+            .iter()
+            .rev()
+            .find(|note| note["name"] == "종목별 비중")
+            .expect("note");
+        assert_eq!(last["result"], "same");
+        assert_eq!(last["response"]["configuration"]["caption"], "<글자>");
+        assert_eq!(last["response"]["configuration"]["chart_type"], "donut");
+        let text =
+            std::fs::read_to_string(setup.scratch.0.join("view-notes.jsonl")).expect("notes");
+        for piece in ["987-65", "437731", "65-4", "<숫자>"]
+            .into_iter()
+            .chain(ACCOUNT_SPELLINGS)
+        {
+            assert_eq!(text.matches(piece).count(), 0, "{piece} in {text}");
+        }
     }
 }

@@ -74,6 +74,13 @@ pub enum FakeViewEcho {
     Decorated,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) enum FakeViewListing {
+    #[default]
+    LiveOnly,
+    WithTrashed,
+}
+
 #[derive(Debug, Default)]
 pub(crate) struct FakeWorkspace {
     pub(crate) pages: Vec<FakePage>,
@@ -83,6 +90,7 @@ pub(crate) struct FakeWorkspace {
     pub(crate) views: Vec<FakeStoredView>,
     pub(crate) refusal: Option<u16>,
     pub(crate) echo: FakeViewEcho,
+    pub(crate) listing: FakeViewListing,
 }
 
 pub(crate) enum Answer {
@@ -293,6 +301,18 @@ impl FakeWorkspace {
             .filter(|stored| self.live_database(&stored.view.database, trashed).is_some())
             .map(|stored| &stored.view)
             .collect()
+    }
+
+    pub(crate) fn listed_views(&self, trashed: &BTreeSet<String>) -> Vec<&FakeNotionView> {
+        match self.listing {
+            FakeViewListing::LiveOnly => self.live_views(trashed),
+            FakeViewListing::WithTrashed => self
+                .views
+                .iter()
+                .filter(|stored| stored.deleted == FakeTrash::Active)
+                .map(|stored| &stored.view)
+                .collect(),
+        }
     }
 
     pub(crate) fn add_view(&mut self, view: FakeNotionView) -> Value {

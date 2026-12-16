@@ -727,7 +727,7 @@ impl FakeState {
         let trashed = self.trashed_databases();
         let items: Vec<Value> = self
             .workspace
-            .live_views(&trashed)
+            .listed_views(&trashed)
             .into_iter()
             .filter(|view| view.data_source == source)
             .map(|view| json!({ "object": "view", "id": view.id }))
