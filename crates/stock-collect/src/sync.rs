@@ -6,7 +6,8 @@ use crate::env::EnvSource;
 use crate::exit::CollectExit;
 use crate::feeds::feeds_stage;
 use crate::notion::{
-    CollectPlatform, Context, Readiness, Standing, context, load_folders, prepare, standing,
+    CollectPlatform, Context, Mistypes, Readiness, Standing, context, load_folders, prepare,
+    standing,
 };
 use crate::secret_store::{EnvSecretStore, SecretPresence};
 use crate::toss::{Checked, Screen, keys_ready, missing_keys_message, toss_stage};
@@ -78,7 +79,7 @@ fn checked_stages<E: EnvSource, P: CollectPlatform, Out: Write, Err: Write>(
         .into_iter()
         .flatten()
         .collect();
-    let (prepared, readiness) = prepare(notion, options.target, out, err);
+    let (prepared, readiness) = prepare(notion, (options.target, Mistypes::Defer), out, err);
     let load = match readiness {
         Readiness::Loadable => load_folders(
             notion,

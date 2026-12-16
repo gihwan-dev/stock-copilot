@@ -20,6 +20,9 @@ pub use http::{
 pub use outgoing::{OutgoingText, TextShape, code_shape, label_shape, outgoing_texts};
 pub use pace::{PaceClock, REQUEST_INTERVAL, RequestPacer};
 pub use properties::{MAX_SELECT_CHARS, MAX_SIGNIFICANT_DIGITS, MAX_TEXT_CHARS};
-pub use schema::{KEY_PROPERTY, LEGACY_TRADE_TIME_PROPERTY, TRADE_TIME_PROPERTY, column_names};
+pub use schema::{
+    CASH_PROPERTY, KEY_PROPERTY, LEGACY_CASH_PROPERTY, LEGACY_TRADE_TIME_PROPERTY,
+    LEGACY_WEIGHT_PROPERTY, TRADE_TIME_PROPERTY, WEIGHT_PROPERTY, column_names, column_schema,
+};
 pub use sink::{NotionPageId, NotionPages, NotionSink, PageIdError, PagesError};
 pub use wire::MAX_LIST_PAGES;

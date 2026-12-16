@@ -334,6 +334,14 @@ mod tests {
             ok(&json!({"result": {"currency": "USD", "cashBuyingPower": "3500.525"}})),
         );
         fake.route("GET", "/api/v1/transactions", None, ok(&transactions()));
+        fake.route(
+            "GET",
+            "/api/v1/exchange-rate",
+            None,
+            ok(&json!({"result": {"baseCurrency": "USD", "quoteCurrency": "KRW", "rate": "1351", "midRate": "1350.5",
+                "basisPoint": "0", "rateChangeType": "UP",
+                "validFrom": "2026-03-25T16:00:00+09:00", "validUntil": "2026-03-26T16:00:00+09:00"}})),
+        );
     }
 
     fn route_market(fake: &FakeToss) {
@@ -714,14 +722,14 @@ mod tests {
         assert_eq!(held[1]["name"], "000660");
         assert_eq!(held[2]["symbol"], "AAPL");
         assert_eq!(held[2]["current_price"], "178.5");
-        for field in [
-            "market_value_krw",
-            "cost_krw",
-            "pnl_krw",
-            "weight",
-            "return_rate",
+        for (field, expected) in [
+            ("market_value_krw", "2410643"),
+            ("cost_krw", "2097327"),
+            ("pnl_krw", "313316"),
+            ("weight", "11.91"),
+            ("return_rate", "14.94"),
         ] {
-            assert!(held[2].get(field).is_none(), "{field}");
+            assert_eq!(held[2][field], expected, "{field} {}", held[2]);
         }
 
         let snapshots = setup.lines("holding_snapshot.jsonl");
@@ -918,6 +926,7 @@ mod tests {
             "/api/v1/stocks",
             "/api/v1/market-calendar/KR",
             "/api/v1/market-calendar/US",
+            "/api/v1/exchange-rate",
         ];
         let paths: BTreeSet<&str> = requests
             .iter()
@@ -1352,7 +1361,7 @@ mod tests {
         assert_eq!(setup.read("current_holdings.jsonl"), before);
         assert_eq!(
             line_of(&outcome.stdout, "보유 종목"),
-            "보유 종목: 새 항목 0, 건너뜀 3, 실패 레코드 거부"
+            "보유 종목: 새 항목 0, 건너뜀 1, 스냅샷 못 씀 2, 실패 레코드 거부"
         );
         assert!(
             line_of(&outcome.stdout, "일봉").ends_with("실패 선행 소스 실패"),
@@ -2066,5 +2075,973 @@ mod tests {
             after.lines().collect::<BTreeSet<&str>>(),
             before.lines().collect::<BTreeSet<&str>>()
         );
+    }
+
+    mod account_summary_cases {
+        use std::future::Future;
+        use std::sync::Arc;
+
+        use application::{BrokerRead, Clock, EventBus, SecretValue};
+        use broker_toss::{
+            TokenError, TokenManager, TokenRenewal, TossAccountRead, TossEndpoint, TossHttpClient,
+            TossTimestamp,
+        };
+        use domain::{
+            AccountId, Allocation, AssetInstrument, Concentration, ConcentrationDisplay, Currency,
+            DisplayPrecision, FxPair, FxRate, FxRateKind, FxSource, MasterInstrumentFacts,
+            NumericInput, Portfolio, Ratio, SectorAssignments, TimeInterval, Timestamp,
+            display_percent,
+        };
+        use serde_json::{Value, json};
+        use stock_collect::exit::CollectExit;
+        use stock_collect::secret_store::EnvSecretStore;
+
+        use testkit::FakeTossReply;
+
+        use super::{
+            FULL_ENV, Setup, VirtualTime, line_of, ok, server_error, setup, snapshot_keys,
+        };
+
+        const RATE_PATH: &str = "/api/v1/exchange-rate";
+
+        #[derive(Clone)]
+        struct ReadClock(Arc<VirtualTime>);
+
+        impl Clock for ReadClock {
+            fn now(&self) -> Timestamp {
+                self.0.at()
+            }
+        }
+
+        struct NoRenewal;
+
+        impl TokenRenewal for NoRenewal {
+            fn close(&self) -> impl Future<Output = Result<(), TokenError>> + Send {
+                std::future::ready(Ok(()))
+            }
+            fn reconnect(
+                &self,
+                _: &SecretValue,
+            ) -> impl Future<Output = Result<(), TokenError>> + Send {
+                std::future::ready(Ok(()))
+            }
+            fn resubscribe(&self) -> impl Future<Output = Result<(), TokenError>> + Send {
+                std::future::ready(Ok(()))
+            }
+            fn reconcile_orders(
+                &self,
+                _: &SecretValue,
+            ) -> impl Future<Output = Result<(), TokenError>> + Send {
+                std::future::ready(Ok(()))
+            }
+        }
+
+        fn instant(text: &str) -> Timestamp {
+            TossTimestamp::try_from(text).expect("time").into_domain()
+        }
+
+        fn rate_body(valid_from: &str, valid_until: &str) -> Value {
+            json!({"result": {"baseCurrency": "USD", "quoteCurrency": "KRW", "rate": "1351", "midRate": "1350.5",
+                "basisPoint": "0", "rateChangeType": "UP", "validFrom": valid_from, "validUntil": valid_until}})
+        }
+
+        fn fixture_rate() -> FxRate {
+            FxRate::parse(
+                &NumericInput::try_new("1350.5").expect("rate"),
+                FxPair::UsdKrw,
+                FxRateKind::Mid,
+                TimeInterval::try_new(
+                    instant("2026-03-26T09:00:00+09:00"),
+                    instant("2026-03-27T09:00:00+09:00"),
+                )
+                .expect("interval"),
+                FxSource::TossOpenApi,
+            )
+            .expect("fx")
+        }
+
+        fn direct_allocation(setup: &Setup, rate: Option<FxRate>) -> Allocation {
+            let time = Arc::new(VirtualTime::default());
+            let clock = ReadClock(Arc::clone(&time));
+            let client = TossHttpClient::new(
+                &TossEndpoint::local(setup.fake.port()).expect("loopback"),
+                Arc::new(clock.clone()),
+                time,
+            )
+            .expect("client");
+            let reader = TossAccountRead::new(
+                TokenManager::new(
+                    client,
+                    EnvSecretStore::from_env(&FULL_ENV),
+                    clock.clone(),
+                    NoRenewal,
+                    Arc::new(EventBus::default()),
+                ),
+                clock,
+                MasterInstrumentFacts::try_new(Vec::new()).expect("facts"),
+            )
+            .showing_unmatched_holdings();
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .expect("runtime");
+            runtime.block_on(async {
+                let id = AccountId::new(413);
+                let observation = reader.holdings(&id).await.expect("holdings");
+                let krw = reader.buying_power(&id, Currency::Krw).await.expect("krw");
+                let usd = reader.buying_power(&id, Currency::Usd).await.expect("usd");
+                let portfolio =
+                    Portfolio::new(observation.holdings().to_vec(), krw, usd).expect("portfolio");
+                Allocation::new(&portfolio.evaluate(rate), &SectorAssignments::default())
+            })
+        }
+
+        fn hundredths(units: u32) -> String {
+            format!(
+                "{}.{:02}",
+                units.checked_div(100).expect("whole"),
+                units.checked_rem(100).expect("part")
+            )
+        }
+
+        fn percent(display: &ConcentrationDisplay) -> String {
+            let ratio = Ratio::parse(&NumericInput::try_new(display.as_str()).expect("input"))
+                .expect("ratio");
+            display_percent(&ratio, DisplayPrecision::try_new(2).expect("precision"))
+                .as_str()
+                .to_owned()
+        }
+
+        fn won(value: &Value) -> i64 {
+            value
+                .as_str()
+                .expect("won text")
+                .parse::<i64>()
+                .expect("whole won")
+        }
+
+        fn holding_weights(allocation: &Allocation) -> Vec<(String, u32)> {
+            allocation
+                .assets()
+                .instruments()
+                .as_ref()
+                .expect("weights")
+                .entries()
+                .iter()
+                .filter_map(|entry| match entry.key() {
+                    AssetInstrument::Holding(instrument) => Some((
+                        instrument.symbol().as_str().to_owned(),
+                        entry.display().units().as_u32(),
+                    )),
+                    AssetInstrument::Cash(_) => None,
+                })
+                .collect()
+        }
+
+        fn row_of<'rows>(rows: &'rows [Value], symbol: &str) -> &'rows Value {
+            rows.iter()
+                .find(|row| row["symbol"] == symbol)
+                .expect("row")
+        }
+
+        fn held(setup: &Setup) -> Vec<Value> {
+            let current = setup.lines("current_holdings.jsonl");
+            assert_eq!(current.len(), 1);
+            current[0]["holdings"].as_array().expect("holdings").clone()
+        }
+
+        fn only_summary(setup: &Setup) -> Value {
+            let lines = setup.lines("account_summary.jsonl");
+            assert_eq!(lines.len(), 1, "{lines:?}");
+            lines[0].clone()
+        }
+
+        fn domestic_only(setup: &Setup) {
+            setup
+                .fake
+                .route("GET", "/api/v1/holdings", None, ok(&domestic_body()));
+            setup.fake.route(
+                "GET",
+                "/api/v1/buying-power",
+                Some("currency=USD"),
+                ok(&json!({"result": {"currency": "USD", "cashBuyingPower": "0"}})),
+            );
+        }
+
+        fn domestic_body() -> Value {
+            let mut body = super::holdings();
+            for pointer in [
+                "/totalPurchaseAmount/usd",
+                "/marketValue/amount/usd",
+                "/marketValue/amountAfterCost/usd",
+                "/profitLoss/amount/usd",
+                "/profitLoss/amountAfterCost/usd",
+                "/dailyProfitLoss/amount/usd",
+            ] {
+                *body.pointer_mut(&format!("/result{pointer}")).expect("usd") = json!("0");
+            }
+            let items = body["result"]["items"].as_array_mut().expect("items");
+            items.retain(|item| item["symbol"] != "AAPL");
+            body
+        }
+
+        fn rate_requests(setup: &Setup) -> usize {
+            setup
+                .fake
+                .requests()
+                .iter()
+                .filter(|seen| seen.path() == RATE_PATH)
+                .count()
+        }
+
+        fn assert_total_is_the_row_sum(setup: &Setup) {
+            let rows = held(setup);
+            let summed: i64 = rows.iter().map(|row| won(&row["market_value_krw"])).sum();
+            let summary = only_summary(setup);
+            assert_eq!(won(&summary["total_market_value_krw"]), summed, "{summary}");
+            assert_eq!(
+                won(&summary["total_assets_krw"]),
+                summed
+                    .checked_add(won(&summary["cash_krw"]))
+                    .expect("assets"),
+                "{summary}"
+            );
+        }
+
+        #[test]
+        fn summary_total_equals_the_won_sum_of_current_holdings_with_and_without_us_stocks() {
+            let mixed = setup("summary-mixed");
+            assert_eq!(mixed.run().exit, CollectExit::Success);
+            assert_total_is_the_row_sum(&mixed);
+            let summary = only_summary(&mixed);
+            assert_eq!(summary["kind"], "account_summary");
+            assert_eq!(summary["date"], "2026-03-26");
+            assert_eq!(summary["account"], "계좌 1");
+            assert_eq!(summary["total_market_value_krw"], "10510643");
+            assert_eq!(summary["cash_krw"], "9727459");
+            assert_eq!(summary["fx_rate"], "1350.5");
+            assert_eq!(summary["fx_as_of"], "2026-03-25T16:00:00+09:00");
+            assert_eq!(summary["daily_pnl_krw"], "143763");
+            assert!(summary.get("realized_pnl_krw").is_none(), "{summary}");
+            assert_eq!(rate_requests(&mixed), 1);
+
+            let domestic = setup("summary-domestic");
+            domestic_only(&domestic);
+            assert_eq!(domestic.run().exit, CollectExit::Success);
+            assert_total_is_the_row_sum(&domestic);
+            let alone = only_summary(&domestic);
+            assert_eq!(alone["total_market_value_krw"], "8100000");
+            assert!(alone.get("fx_rate").is_none(), "{alone}");
+            assert_eq!(rate_requests(&domestic), 0);
+        }
+
+        #[test]
+        fn summary_and_holding_weights_equal_direct_domain_results() {
+            let setup = setup("summary-domain");
+            assert_eq!(setup.run().exit, CollectExit::Success);
+            let allocation = direct_allocation(&setup, Some(fixture_rate()));
+            let concentration = Concentration::new(&allocation);
+            let metrics = concentration.status().metrics().expect("metrics");
+            let summary = only_summary(&setup);
+            assert_eq!(summary["hhi"], metrics.hhi().display().as_str());
+            assert_eq!(
+                summary["effective_holdings"],
+                metrics.effective_count().display().as_str()
+            );
+            assert_eq!(
+                summary["top3_weight"],
+                percent(&metrics.top_three().display())
+            );
+            assert_eq!(
+                summary["max_holding_weight"],
+                percent(&metrics.top_one().display())
+            );
+            let entries = allocation
+                .assets()
+                .instruments()
+                .as_ref()
+                .expect("weights")
+                .entries();
+            let all_units: u32 = entries
+                .iter()
+                .map(|entry| entry.display().units().as_u32())
+                .sum();
+            assert_eq!(all_units, 10_000);
+            let rows = held(&setup);
+            let mut holding_units = 0_u32;
+            for (symbol, units) in holding_weights(&allocation) {
+                holding_units = holding_units.checked_add(units).expect("units");
+                let row = row_of(&rows, &symbol);
+                assert_eq!(row["weight"], hundredths(units), "{row}");
+            }
+            let shown: u32 = rows
+                .iter()
+                .map(|row| {
+                    row["weight"]
+                        .as_str()
+                        .expect("weight")
+                        .replace('.', "")
+                        .parse::<u32>()
+                        .expect("hundredths")
+                })
+                .sum();
+            assert_eq!(shown, holding_units);
+        }
+
+        #[test]
+        fn holding_caps_and_account_concentration_follow_domain_defaults() {
+            let setup = setup("summary-caps");
+            assert_eq!(setup.run().exit, CollectExit::Success);
+            let rows = held(&setup);
+            let caps: Vec<(&str, &str, &str)> = rows
+                .iter()
+                .map(|row| {
+                    (
+                        row["symbol"].as_str().expect("symbol"),
+                        row["concentration"].as_str().expect("concentration"),
+                        row["sector"].as_str().expect("sector"),
+                    )
+                })
+                .collect();
+            assert_eq!(
+                caps,
+                [
+                    ("005930", "상한 초과", "미분류"),
+                    ("000660", "정상", "미분류"),
+                    ("AAPL", "주의", "미분류")
+                ]
+            );
+            assert_eq!(only_summary(&setup)["concentration"], "쏠림");
+        }
+
+        fn assert_without_rate(setup: &Setup) {
+            let outcome = setup.run();
+            assert_eq!(
+                outcome.exit,
+                CollectExit::LoadPartiallyFailed,
+                "{}",
+                outcome.stdout
+            );
+            assert!(
+                line_of(&outcome.stdout, "계좌").ends_with("실패 환율 없음"),
+                "{}",
+                outcome.stdout
+            );
+            assert_eq!(setup.read("current_holdings.jsonl"), "");
+            assert_eq!(setup.read("account_summary.jsonl"), "");
+            assert_eq!(setup.read("holding_snapshot.jsonl"), "");
+            let account = setup.lines("account.jsonl");
+            assert_eq!(account.len(), 1);
+            assert_eq!(account[0]["cash_buying_power_usd"], "3500.525");
+        }
+
+        #[test]
+        fn stale_missing_broken_or_failing_rates_write_no_account_figures_and_exit_nine() {
+            let stale = setup("rate-stale");
+            stale.fake.route(
+                "GET",
+                RATE_PATH,
+                None,
+                ok(&rate_body(
+                    "2026-03-23T15:59:00+09:00",
+                    "2026-03-24T09:00:00+09:00",
+                )),
+            );
+            assert_without_rate(&stale);
+
+            let broken = setup("rate-broken");
+            broken.fake.route(
+                "GET",
+                RATE_PATH,
+                None,
+                ok(&json!({"result": {"baseCurrency": "USD", "quoteCurrency": "KRW", "midRate": "abc",
+                    "validFrom": "2026-03-26T09:00:00+09:00", "validUntil": "2026-03-27T09:00:00+09:00"}})),
+            );
+            assert_without_rate(&broken);
+
+            let failing = setup("rate-failing");
+            failing
+                .fake
+                .route("GET", RATE_PATH, None, vec![server_error(); 8]);
+            assert_without_rate(&failing);
+
+            let missing = setup("rate-missing");
+            missing.fake.route(
+                "GET",
+                RATE_PATH,
+                None,
+                vec![FakeTossReply::status(
+                    404,
+                    &json!({"error": {"code": "not-found"}}),
+                )],
+            );
+            assert_without_rate(&missing);
+        }
+
+        #[test]
+        fn a_rate_inside_seventy_two_hours_is_used() {
+            let setup = setup("rate-recent");
+            setup.fake.route(
+                "GET",
+                RATE_PATH,
+                None,
+                ok(&rate_body(
+                    "2026-03-23T16:00:00+09:00",
+                    "2026-03-24T09:00:00+09:00",
+                )),
+            );
+            assert_eq!(setup.run().exit, CollectExit::Success);
+            let summary = only_summary(&setup);
+            assert_eq!(summary["fx_as_of"], "2026-03-23T16:00:00+09:00");
+            assert_eq!(summary["total_market_value_krw"], "10510643");
+        }
+
+        #[test]
+        fn every_toss_request_including_the_rate_is_a_get_except_token_issue() {
+            let setup = setup("rate-get");
+            assert_eq!(setup.run().exit, CollectExit::Success);
+            let requests = setup.fake.requests();
+            let others: Vec<(String, String)> = requests
+                .iter()
+                .filter(|seen| seen.verb != "GET")
+                .map(|seen| (seen.verb.clone(), seen.path().to_owned()))
+                .collect();
+            assert_eq!(others, [("POST".to_owned(), "/oauth2/token".to_owned())]);
+            let rate: Vec<&str> = requests
+                .iter()
+                .filter(|seen| seen.path() == RATE_PATH)
+                .map(|seen| seen.target.as_str())
+                .collect();
+            assert_eq!(
+                rate,
+                ["/api/v1/exchange-rate?baseCurrency=USD&quoteCurrency=KRW"]
+            );
+        }
+
+        #[test]
+        fn a_same_day_rerun_updates_the_one_summary_line_and_a_new_day_adds_one() {
+            let setup = setup("summary-rerun");
+            assert_eq!(setup.run().exit, CollectExit::Success);
+            assert_eq!(only_summary(&setup)["cash_krw"], "9727459");
+            setup.fake.route(
+                "GET",
+                "/api/v1/buying-power",
+                Some("currency=KRW"),
+                ok(&json!({"result": {"currency": "KRW", "cashBuyingPower": "6000000"}})),
+            );
+            assert_eq!(setup.run().exit, CollectExit::Success);
+            let updated = only_summary(&setup);
+            assert_eq!(updated["cash_krw"], "10727459");
+            assert_eq!(updated["date"], "2026-03-26");
+            setup.shift_hours(24);
+            setup.fake.route(
+                "GET",
+                RATE_PATH,
+                None,
+                ok(&rate_body(
+                    "2026-03-27T09:00:00+09:00",
+                    "2026-03-28T09:00:00+09:00",
+                )),
+            );
+            assert_ne!(setup.run().exit, CollectExit::TossFailed);
+            let lines = setup.lines("account_summary.jsonl");
+            let dates: Vec<&str> = lines
+                .iter()
+                .map(|line| line["date"].as_str().expect("date"))
+                .collect();
+            assert_eq!(dates, ["2026-03-26", "2026-03-27"]);
+        }
+
+        #[test]
+        fn selling_a_holding_drops_it_and_recomputes_weights() {
+            let setup = setup("summary-sold");
+            assert_eq!(setup.run().exit, CollectExit::Success);
+            let before = held(&setup);
+            assert_eq!(before.len(), 3);
+            let mut body = super::holdings();
+            let items = body["result"]["items"].as_array_mut().expect("items");
+            items.retain(|item| item["symbol"] != "000660");
+            for group in ["marketValue", "profitLoss"] {
+                body["result"][group]["amount"]["krw"] = json!("7200000");
+            }
+            body["result"]["profitLoss"]["amount"]["krw"] = json!("700000");
+            body["result"]["totalPurchaseAmount"]["krw"] = json!("6500000");
+            setup.fake.route("GET", "/api/v1/holdings", None, ok(&body));
+            assert_eq!(setup.run().exit, CollectExit::Success);
+            let after = held(&setup);
+            let symbols: Vec<&str> = after
+                .iter()
+                .map(|row| row["symbol"].as_str().expect("symbol"))
+                .collect();
+            assert_eq!(symbols, ["005930", "AAPL"]);
+            let allocation = direct_allocation(&setup, Some(fixture_rate()));
+            for (symbol, units) in holding_weights(&allocation) {
+                let row = row_of(&after, &symbol);
+                assert_eq!(row["weight"], hundredths(units), "{row}");
+            }
+            let samsung_before = before
+                .iter()
+                .find(|row| row["symbol"] == "005930")
+                .expect("before");
+            let samsung_after = after
+                .iter()
+                .find(|row| row["symbol"] == "005930")
+                .expect("after");
+            assert_ne!(samsung_before["weight"], samsung_after["weight"]);
+            assert_total_is_the_row_sum(&setup);
+            assert_eq!(only_summary(&setup)["total_market_value_krw"], "9610643");
+        }
+
+        fn rate_fails(setup: &Setup) {
+            setup
+                .fake
+                .route("GET", RATE_PATH, None, vec![server_error(); 8]);
+        }
+
+        fn rate_returns(setup: &Setup) {
+            setup.fake.route(
+                "GET",
+                RATE_PATH,
+                None,
+                ok(&rate_body(
+                    "2026-03-25T16:00:00+09:00",
+                    "2026-03-26T16:00:00+09:00",
+                )),
+            );
+        }
+
+        #[test]
+        fn a_rejected_holding_keeps_current_holdings_and_the_summary_from_the_last_run() {
+            let setup = setup("summary-rejected");
+            assert_eq!(setup.run().exit, CollectExit::Success);
+            let current = setup.read("current_holdings.jsonl");
+            let summary = setup.read("account_summary.jsonl");
+            let mut body = super::holdings();
+            let items = body["result"]["items"].as_array_mut().expect("items");
+            items[1]["averagePurchasePrice"] = json!("80000.0000000000001");
+            items[0]["quantity"] = json!("200");
+            items[0]["marketValue"]["amount"] = json!("14400000");
+            setup.fake.route("GET", "/api/v1/holdings", None, ok(&body));
+            let outcome = setup.run();
+            assert_eq!(
+                outcome.exit,
+                CollectExit::LoadPartiallyFailed,
+                "{}",
+                outcome.stdout
+            );
+            assert!(
+                line_of(&outcome.stdout, "계좌").ends_with("실패 레코드 거부"),
+                "{}",
+                outcome.stdout
+            );
+            assert_eq!(setup.read("current_holdings.jsonl"), current);
+            assert_eq!(setup.read("account_summary.jsonl"), summary);
+        }
+
+        #[test]
+        fn a_reported_dollar_total_a_cent_off_the_rows_still_weighs_every_holding() {
+            let setup = setup("summary-cent");
+            let mut body = super::holdings();
+            body["result"]["marketValue"]["amount"]["usd"] = json!("1785.01");
+            setup.fake.route("GET", "/api/v1/holdings", None, ok(&body));
+            let outcome = setup.run();
+            assert_eq!(outcome.exit, CollectExit::Success, "{}", outcome.stdout);
+            let rows = held(&setup);
+            let allocation = direct_allocation(&setup, Some(fixture_rate()));
+            for (symbol, units) in holding_weights(&allocation) {
+                let row = row_of(&rows, &symbol);
+                assert_eq!(row["weight"], hundredths(units), "{row}");
+                assert_ne!(row["concentration"], "계산 불가", "{row}");
+            }
+            assert_eq!(rows.len(), 3);
+            assert_total_is_the_row_sum(&setup);
+            let metrics = Concentration::new(&allocation);
+            let summary = only_summary(&setup);
+            assert_eq!(
+                summary["max_holding_weight"],
+                percent(
+                    &metrics
+                        .status()
+                        .metrics()
+                        .expect("metrics")
+                        .top_one()
+                        .display()
+                )
+            );
+            assert_eq!(summary["concentration"], "쏠림", "{summary}");
+        }
+
+        #[test]
+        fn a_closed_market_without_a_rate_writes_no_snapshot_until_a_complete_run() {
+            let setup = setup("summary-unwritten");
+            rate_fails(&setup);
+            let outcome = setup.run();
+            assert_eq!(
+                outcome.exit,
+                CollectExit::LoadPartiallyFailed,
+                "{}",
+                outcome.stdout
+            );
+            assert_eq!(
+                line_of(&outcome.stdout, "보유 종목"),
+                "보유 종목: 새 항목 0, 건너뜀 0, 장 마감 전 1, 스냅샷 못 씀 2, 실패 없음"
+            );
+            assert_eq!(snapshot_keys(&setup).len(), 0);
+
+            rate_returns(&setup);
+            let again = setup.run();
+            assert_eq!(again.exit, CollectExit::Success, "{}", again.stdout);
+            assert_eq!(snapshot_keys(&setup).len(), 2);
+            for snapshot in setup.lines("holding_snapshot.jsonl") {
+                assert!(snapshot["holding"].get("weight").is_some(), "{snapshot}");
+            }
+        }
+
+        fn quantity_doubled() -> Value {
+            let mut body = super::holdings();
+            let items = body["result"]["items"].as_array_mut().expect("items");
+            items[0]["quantity"] = json!("200");
+            items[0]["marketValue"]["amount"] = json!("14400000");
+            body
+        }
+
+        #[test]
+        fn a_rerun_without_a_rate_keeps_both_files_from_the_last_complete_run() {
+            let setup = setup("summary-kept");
+            assert_eq!(setup.run().exit, CollectExit::Success);
+            let current = setup.read("current_holdings.jsonl");
+            let summary = setup.read("account_summary.jsonl");
+            let snapshots = setup.read("holding_snapshot.jsonl");
+            setup
+                .fake
+                .route("GET", "/api/v1/holdings", None, ok(&quantity_doubled()));
+            rate_fails(&setup);
+            let outcome = setup.run();
+            assert_eq!(
+                outcome.exit,
+                CollectExit::LoadPartiallyFailed,
+                "{}",
+                outcome.stdout
+            );
+            assert!(
+                line_of(&outcome.stdout, "계좌").ends_with("실패 환율 없음"),
+                "{}",
+                outcome.stdout
+            );
+            assert_eq!(setup.read("current_holdings.jsonl"), current);
+            assert_eq!(setup.read("account_summary.jsonl"), summary);
+            assert_eq!(setup.read("holding_snapshot.jsonl"), snapshots);
+            assert_eq!(row_of(&held(&setup), "005930")["quantity"], "100");
+
+            let first = super::setup("summary-first-without-rate");
+            rate_fails(&first);
+            assert_eq!(first.run().exit, CollectExit::LoadPartiallyFailed);
+            assert_eq!(first.read("account_summary.jsonl"), "");
+            assert_eq!(first.read("current_holdings.jsonl"), "");
+            rate_returns(&first);
+            assert_eq!(first.run().exit, CollectExit::Success);
+            assert_eq!(only_summary(&first)["total_assets_krw"], "20238102");
+            assert_total_is_the_row_sum(&first);
+        }
+
+        #[test]
+        fn dollar_cash_needs_a_rate_but_a_domestic_account_without_it_does_not() {
+            let setup = setup("summary-dollar-cash");
+            domestic_only(&setup);
+            setup.fake.route(
+                "GET",
+                "/api/v1/buying-power",
+                Some("currency=USD"),
+                ok(&json!({"result": {"currency": "USD", "cashBuyingPower": "3500.525"}})),
+            );
+            rate_fails(&setup);
+            let outcome = setup.run();
+            assert_eq!(
+                outcome.exit,
+                CollectExit::LoadPartiallyFailed,
+                "{}",
+                outcome.stdout
+            );
+            assert!(
+                line_of(&outcome.stdout, "계좌").ends_with("실패 환율 없음"),
+                "{}",
+                outcome.stdout
+            );
+            assert_eq!(setup.read("current_holdings.jsonl"), "");
+            assert_eq!(setup.read("account_summary.jsonl"), "");
+            assert_eq!(snapshot_keys(&setup).len(), 0);
+
+            let domestic = super::setup("summary-domestic-no-rate");
+            domestic_only(&domestic);
+            rate_fails(&domestic);
+            let alone = domestic.run();
+            assert_eq!(alone.exit, CollectExit::Success, "{}", alone.stdout);
+            assert_total_is_the_row_sum(&domestic);
+            assert_eq!(only_summary(&domestic)["total_assets_krw"], "13100000");
+            assert_eq!(rate_requests(&domestic), 0);
+        }
+
+        fn label_of(line: &Value) -> String {
+            line["account"].as_str().expect("account").to_owned()
+        }
+
+        fn by_account(setup: &Setup, name: &str) -> Vec<(String, Value)> {
+            setup
+                .lines(name)
+                .into_iter()
+                .map(|line| (label_of(&line), line))
+                .collect()
+        }
+
+        fn two_holdings(setup: &Setup, second: &Value) {
+            setup.fake.route(
+                "GET",
+                "/api/v1/holdings",
+                None,
+                vec![
+                    FakeTossReply::ok(&domestic_body()),
+                    FakeTossReply::ok(second),
+                ],
+            );
+        }
+
+        #[test]
+        fn only_the_incomplete_account_keeps_its_last_run_when_another_is_complete() {
+            let setup = setup("summary-two-accounts");
+            setup.fake.route(
+                "GET",
+                "/api/v1/accounts",
+                None,
+                ok(&super::two_brokerage(413, 520)),
+            );
+            two_holdings(&setup, &super::holdings());
+            setup.fake.route(
+                "GET",
+                "/api/v1/buying-power",
+                Some("currency=USD"),
+                ok(&json!({"result": {"currency": "USD", "cashBuyingPower": "0"}})),
+            );
+            assert_eq!(setup.run().exit, CollectExit::Success);
+            let current = by_account(&setup, "current_holdings.jsonl");
+            let summary = by_account(&setup, "account_summary.jsonl");
+            assert_eq!(current.len(), 2);
+            assert_eq!(summary.len(), 2);
+
+            two_holdings(&setup, &quantity_doubled());
+            setup.fake.route(
+                "GET",
+                "/api/v1/buying-power",
+                Some("currency=KRW"),
+                ok(&json!({"result": {"currency": "KRW", "cashBuyingPower": "6000000"}})),
+            );
+            rate_fails(&setup);
+            let outcome = setup.run();
+            assert_eq!(
+                outcome.exit,
+                CollectExit::LoadPartiallyFailed,
+                "{}",
+                outcome.stdout
+            );
+            assert!(
+                line_of(&outcome.stdout, "계좌").ends_with("실패 환율 없음"),
+                "{}",
+                outcome.stdout
+            );
+            let later = by_account(&setup, "account_summary.jsonl");
+            assert_eq!(later.len(), 2);
+            assert_eq!(later[0].0, summary[0].0);
+            assert_eq!(later[0].1["cash_krw"], "6000000");
+            assert_eq!(later[1], summary[1]);
+            let held_later = by_account(&setup, "current_holdings.jsonl");
+            assert_eq!(held_later.len(), 2);
+            assert_eq!(held_later[1], current[1]);
+        }
+
+        fn etf_held() -> Value {
+            let mut body = super::holdings();
+            body["result"]["items"][1]["symbol"] = json!("069500");
+            body
+        }
+
+        fn sectors(setup: &Setup) -> Vec<(String, String)> {
+            held(setup)
+                .iter()
+                .map(|row| {
+                    (
+                        row["symbol"].as_str().expect("symbol").to_owned(),
+                        row["sector"].as_str().expect("sector").to_owned(),
+                    )
+                })
+                .collect()
+        }
+
+        #[test]
+        fn a_failed_master_lookup_keeps_the_account_from_the_last_run() {
+            let setup = setup("summary-master-failed");
+            setup
+                .fake
+                .route("GET", "/api/v1/holdings", None, ok(&etf_held()));
+            assert_eq!(setup.run().exit, CollectExit::Success);
+            assert_eq!(row_of(&held(&setup), "069500")["sector"], "ETF");
+            let current = setup.read("current_holdings.jsonl");
+            let summary = setup.read("account_summary.jsonl");
+            let snapshots = setup.read("holding_snapshot.jsonl");
+            setup.fake.route(
+                "GET",
+                "/api/v1/stocks/all",
+                Some("market=KOSPI"),
+                vec![server_error(); 8],
+            );
+            let outcome = setup.run();
+            assert_eq!(
+                outcome.exit,
+                CollectExit::LoadPartiallyFailed,
+                "{}",
+                outcome.stdout
+            );
+            assert!(
+                line_of(&outcome.stdout, "계좌").ends_with("실패 종목 마스터 없음"),
+                "{}",
+                outcome.stdout
+            );
+            assert_eq!(setup.read("current_holdings.jsonl"), current);
+            assert_eq!(setup.read("account_summary.jsonl"), summary);
+            assert_eq!(setup.read("holding_snapshot.jsonl"), snapshots);
+        }
+
+        #[test]
+        fn a_holding_missing_or_delisted_in_a_fetched_master_is_unclassified() {
+            let setup = setup("summary-delisted");
+            setup
+                .fake
+                .route("GET", "/api/v1/holdings", None, ok(&etf_held()));
+            assert_eq!(setup.run().exit, CollectExit::Success);
+            let mut delisted = super::detail_kr();
+            delisted["result"][0]["status"] = json!("DELISTED");
+            setup
+                .fake
+                .route("GET", "/api/v1/stocks", None, ok(&delisted));
+            let outcome = setup.run();
+            assert_eq!(outcome.exit, CollectExit::Success, "{}", outcome.stdout);
+            assert_eq!(
+                sectors(&setup),
+                [
+                    (String::from("005930"), String::from("미분류")),
+                    (String::from("069500"), String::from("미분류")),
+                    (String::from("AAPL"), String::from("미분류")),
+                ]
+            );
+            assert_eq!(only_summary(&setup)["max_sector_weight"], "100.00");
+        }
+
+        #[test]
+        fn a_rate_more_than_ten_minutes_ahead_of_the_run_is_refused() {
+            let edge = setup("rate-ahead-edge");
+            edge.fake.route(
+                "GET",
+                RATE_PATH,
+                None,
+                ok(&rate_body(
+                    "2026-03-26T16:10:00+09:00",
+                    "2026-03-27T09:00:00+09:00",
+                )),
+            );
+            assert_eq!(edge.run().exit, CollectExit::Success);
+            assert_eq!(only_summary(&edge)["fx_as_of"], "2026-03-26T16:10:00+09:00");
+
+            let ahead = setup("rate-ahead");
+            ahead.fake.route(
+                "GET",
+                RATE_PATH,
+                None,
+                ok(&rate_body(
+                    "2026-03-26T16:10:01+09:00",
+                    "2026-03-27T09:00:00+09:00",
+                )),
+            );
+            assert_without_rate(&ahead);
+        }
+
+        fn assert_kept_with(setup: &Setup, before: &[String; 3], reason: &str) {
+            let outcome = setup.run();
+            assert_eq!(
+                outcome.exit,
+                CollectExit::LoadPartiallyFailed,
+                "{}",
+                outcome.stdout
+            );
+            assert!(
+                line_of(&outcome.stdout, "계좌").ends_with(reason),
+                "{}",
+                outcome.stdout
+            );
+            assert_eq!(setup.read("current_holdings.jsonl"), before[0]);
+            assert_eq!(setup.read("account_summary.jsonl"), before[1]);
+            assert_eq!(setup.read("holding_snapshot.jsonl"), before[2]);
+        }
+
+        fn written(setup: &Setup) -> [String; 3] {
+            [
+                setup.read("current_holdings.jsonl"),
+                setup.read("account_summary.jsonl"),
+                setup.read("holding_snapshot.jsonl"),
+            ]
+        }
+
+        #[test]
+        fn a_holding_dropped_from_a_fetched_master_keeps_the_account_from_the_last_run() {
+            let setup = setup("summary-master-dropped");
+            setup
+                .fake
+                .route("GET", "/api/v1/holdings", None, ok(&etf_held()));
+            assert_eq!(setup.run().exit, CollectExit::Success);
+            assert_eq!(only_summary(&setup)["max_sector_weight"], "91.44");
+            let before = written(&setup);
+            let mut suspended = super::detail_kr();
+            suspended["result"][0]["status"] = json!("SUSPENDED");
+            setup
+                .fake
+                .route("GET", "/api/v1/stocks", None, ok(&suspended));
+            for _run in 0_u8..2 {
+                assert_kept_with(&setup, &before, "실패 종목 마스터 없음");
+                assert!(
+                    setup.read("instrument.jsonl").contains("\"069500\""),
+                    "{}",
+                    setup.read("instrument.jsonl")
+                );
+            }
+            assert_eq!(row_of(&held(&setup), "069500")["sector"], "ETF");
+        }
+
+        #[test]
+        fn a_failed_dollar_cash_lookup_keeps_a_domestic_account_from_the_last_run() {
+            let setup = setup("summary-cash-failed");
+            domestic_only(&setup);
+            assert_eq!(setup.run().exit, CollectExit::Success);
+            let before = written(&setup);
+            setup.fake.route(
+                "GET",
+                "/api/v1/buying-power",
+                Some("currency=USD"),
+                vec![server_error(); 8],
+            );
+            assert_kept_with(&setup, &before, "실패 서버 오류");
+            assert_eq!(rate_requests(&setup), 0);
+        }
+
+        #[test]
+        fn a_summary_refused_by_the_record_check_writes_no_holdings_or_snapshots() {
+            let setup = setup("summary-refused");
+            setup.fake.route(
+                "GET",
+                RATE_PATH,
+                None,
+                ok(&json!({"result": {"baseCurrency": "USD", "quoteCurrency": "KRW", "rate": "1351",
+                    "midRate": "1350.1234567890123", "basisPoint": "0", "rateChangeType": "UP",
+                    "validFrom": "2026-03-25T16:00:00+09:00", "validUntil": "2026-03-26T16:00:00+09:00"}})),
+            );
+            let empty = [String::new(), String::new(), String::new()];
+            assert_kept_with(&setup, &empty, "실패 레코드 거부");
+        }
     }
 }

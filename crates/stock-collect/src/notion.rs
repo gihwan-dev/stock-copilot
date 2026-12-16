@@ -1,5 +1,5 @@
 use std::cmp::Ordering;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -7,7 +7,8 @@ use std::sync::Arc;
 
 use application::{
     Clock, CollectBatch, CollectRecord, CollectSink, LoadOutcome, LoadReport, PreparedTables,
-    RowCount, RunOutcome, RunRecord, SinkTable, SinkTarget, TableCounts, TableLoad, load_collected,
+    RowCount, RunOutcome, RunRecord, SinkFailure, SinkTable, SinkTarget, TableCounts, TableLoad,
+    load_collected,
 };
 use domain::Timestamp;
 use notion_sink::{NotionEndpoint, NotionSink, NotionToken, PaceClock, outgoing_texts};
@@ -77,9 +78,10 @@ pub(crate) struct Context {
     runtime: tokio::runtime::Runtime,
 }
 
-const FOLDER_FILES: [OutFile; 7] = [
+const FOLDER_FILES: [OutFile; 8] = [
     OutFile::CurrentHoldings,
     OutFile::HoldingSnapshot,
+    OutFile::AccountSummary,
     OutFile::Transaction,
     OutFile::TransactionCancel,
     OutFile::DailyPrice,
@@ -149,7 +151,7 @@ pub(crate) fn notion_init<E: EnvSource, P: CollectPlatform, Out: Write, Err: Wri
         Ok(context) => context,
         Err(exit) => return exit,
     };
-    let (exit, _readiness) = prepare(&context, options.target, out, err);
+    let (exit, _readiness) = prepare(&context, (options.target, Mistypes::Report), out, err);
     exit
 }
 
@@ -162,6 +164,9 @@ fn write_tables<Out: Write>(tables: &PreparedTables, out: &mut Out) -> std::io::
     if tables.renamed > RowCount::default() {
         writeln!(out, "노션 DB 열 이름 바꿈: {}개", tables.renamed)?;
     }
+    if tables.added > RowCount::default() {
+        writeln!(out, "노션 DB 열 추가: {}개", tables.added)?;
+    }
     Ok(())
 }
 
@@ -171,7 +176,46 @@ pub(crate) enum Readiness {
     Unloadable,
 }
 
-fn prepared_exit<Err: Write>(tables: &PreparedTables, err: &mut Err) -> CollectExit {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Mistypes {
+    Report,
+    Defer,
+}
+
+fn mistyped_line(table: SinkTable) -> String {
+    format!(
+        "노션 DB '{table}'의 열을 점검하다 멈췄습니다. {} 이 표에는 싣지 않습니다.",
+        SinkFailure::ColumnTypeMismatch
+    )
+}
+
+fn unchecked_line(table: SinkTable, failure: SinkFailure, mistypes: Mistypes) -> Option<String> {
+    match (failure, mistypes) {
+        (SinkFailure::ColumnTypeMismatch, Mistypes::Report) => Some(mistyped_line(table)),
+        (SinkFailure::ColumnTypeMismatch, Mistypes::Defer) => None,
+        (
+            SinkFailure::Unauthorized
+            | SinkFailure::ParentNotFound
+            | SinkFailure::TablesMissing
+            | SinkFailure::RateLimited
+            | SinkFailure::ServiceTrouble
+            | SinkFailure::Unreachable
+            | SinkFailure::Rejected
+            | SinkFailure::InvalidResponse
+            | SinkFailure::DuplicateTables
+            | SinkFailure::InvalidRecord,
+            _,
+        ) => Some(format!(
+            "노션 DB '{table}'의 열을 점검하지 못했습니다. {failure} 다시 실행하면 마저 점검합니다."
+        )),
+    }
+}
+
+fn prepared_exit<Err: Write>(
+    tables: &PreparedTables,
+    mistypes: Mistypes,
+    err: &mut Err,
+) -> CollectExit {
     for (table, failure) in &tables.uncreated {
         write_line(
             err,
@@ -180,6 +224,11 @@ fn prepared_exit<Err: Write>(tables: &PreparedTables, err: &mut Err) -> CollectE
             ),
         );
     }
+    tables
+        .unchecked
+        .iter()
+        .filter_map(|(table, failure)| unchecked_line(*table, *failure, mistypes))
+        .for_each(|line| write_line(err, &line));
     for (table, failure) in &tables.unrenamed {
         write_line(
             err,
@@ -188,7 +237,19 @@ fn prepared_exit<Err: Write>(tables: &PreparedTables, err: &mut Err) -> CollectE
             ),
         );
     }
-    if tables.unrenamed.is_empty() && tables.uncreated.is_empty() {
+    for (table, failure) in &tables.unadded {
+        write_line(
+            err,
+            &format!(
+                "노션 DB '{table}'에 새 열을 추가하지 못했습니다. {failure} 다시 실행하면 마저 추가합니다."
+            ),
+        );
+    }
+    if tables.unrenamed.is_empty()
+        && tables.unadded.is_empty()
+        && tables.unchecked.is_empty()
+        && tables.uncreated.is_empty()
+    {
         CollectExit::Success
     } else {
         CollectExit::NotionFailed
@@ -197,7 +258,7 @@ fn prepared_exit<Err: Write>(tables: &PreparedTables, err: &mut Err) -> CollectE
 
 pub(crate) fn prepare<Out: Write, Err: Write>(
     context: &Context,
-    target: SinkTarget,
+    (target, mistypes): (SinkTarget, Mistypes),
     out: &mut Out,
     err: &mut Err,
 ) -> (CollectExit, Readiness) {
@@ -207,7 +268,7 @@ pub(crate) fn prepare<Out: Write, Err: Write>(
     {
         Ok(tables) => {
             if write_tables(&tables, out).is_ok() {
-                (prepared_exit(&tables, err), Readiness::Loadable)
+                (prepared_exit(&tables, mistypes, err), Readiness::Loadable)
             } else {
                 (
                     fail(
@@ -262,6 +323,9 @@ fn finish<Out: Write, Err: Write>(
     out: &mut Out,
     err: &mut Err,
 ) -> CollectExit {
+    for table in &outcome.mistyped {
+        write_line(err, &mistyped_line(*table));
+    }
     let report = match &outcome.load {
         Ok(report) => report,
         Err(failure) => {
@@ -282,18 +346,24 @@ fn finish<Out: Write, Err: Write>(
         let message = format!("실행 기록을 남기지 못했습니다. {failure}");
         return fail(err, &message, CollectExit::NotionFailed);
     }
+    let elsewhere = report
+        .tables
+        .iter()
+        .filter(|row| !outcome.mistyped.contains(&row.table))
+        .fold(RowCount::default(), |sum, row| sum.plus(row.counts.failed));
     match report.outcome() {
         RunOutcome::Succeeded => CollectExit::Success,
-        RunOutcome::PartiallyFailed | RunOutcome::Failed if report.totals().failed > held => fail(
+        RunOutcome::PartiallyFailed | RunOutcome::Failed if elsewhere > held => fail(
             err,
             "일부 행을 적재하지 못했습니다. 같은 입력으로 다시 실행하면 빠진 행만 채웁니다.",
             CollectExit::LoadPartiallyFailed,
         ),
-        RunOutcome::PartiallyFailed | RunOutcome::Failed => fail(
+        RunOutcome::PartiallyFailed | RunOutcome::Failed if outcome.mistyped.is_empty() => fail(
             err,
             "일부 레코드를 노션에 보내지 않았습니다.",
             CollectExit::LoadPartiallyFailed,
         ),
+        RunOutcome::PartiallyFailed | RunOutcome::Failed => CollectExit::LoadPartiallyFailed,
     }
 }
 
@@ -355,7 +425,7 @@ impl Gathered {
                 continue;
             }
             match parse_line(line, index.saturating_add(1)) {
-                Ok(record) => match record_kind(&record).cmp(&Some(file)) {
+                Ok(record) => match record_kind(&record).cmp(&file) {
                     Ordering::Equal => self.records.push(record),
                     Ordering::Less | Ordering::Greater => self.unreadable(file, 1),
                 },
@@ -365,16 +435,16 @@ impl Gathered {
     }
 }
 
-const fn record_kind(record: &CollectRecord) -> Option<OutFile> {
+const fn record_kind(record: &CollectRecord) -> OutFile {
     match record {
-        CollectRecord::CurrentHoldings(_) => Some(OutFile::CurrentHoldings),
-        CollectRecord::HoldingSnapshot(_) => Some(OutFile::HoldingSnapshot),
-        CollectRecord::Transaction(_) => Some(OutFile::Transaction),
-        CollectRecord::TransactionCancel(_) => Some(OutFile::TransactionCancel),
-        CollectRecord::DailyPrice(_) => Some(OutFile::DailyPrice),
-        CollectRecord::Disclosure(_) => Some(OutFile::Disclosure),
-        CollectRecord::News(_) => Some(OutFile::News),
-        CollectRecord::AccountSummary(_) => None,
+        CollectRecord::CurrentHoldings(_) => OutFile::CurrentHoldings,
+        CollectRecord::HoldingSnapshot(_) => OutFile::HoldingSnapshot,
+        CollectRecord::Transaction(_) => OutFile::Transaction,
+        CollectRecord::TransactionCancel(_) => OutFile::TransactionCancel,
+        CollectRecord::DailyPrice(_) => OutFile::DailyPrice,
+        CollectRecord::Disclosure(_) => OutFile::Disclosure,
+        CollectRecord::News(_) => OutFile::News,
+        CollectRecord::AccountSummary(_) => OutFile::AccountSummary,
     }
 }
 
@@ -436,6 +506,7 @@ const fn loaded_table(file: OutFile) -> Option<SinkTable> {
     match file {
         OutFile::CurrentHoldings => Some(SinkTable::CurrentHoldings),
         OutFile::HoldingSnapshot => Some(SinkTable::HoldingSnapshots),
+        OutFile::AccountSummary => Some(SinkTable::AccountSummaries),
         OutFile::Transaction | OutFile::TransactionCancel => Some(SinkTable::Transactions),
         OutFile::DailyPrice => Some(SinkTable::DailyPrices),
         OutFile::Disclosure => Some(SinkTable::Disclosures),
@@ -459,11 +530,12 @@ impl Held {
         *total = total.saturating_add(count);
     }
 
-    fn total(&self) -> RowCount {
+    fn outside(&self, skipped: &BTreeSet<SinkTable>) -> RowCount {
         RowCount::new(
             self.tables
-                .values()
-                .fold(0_usize, |sum, count| sum.saturating_add(*count)),
+                .iter()
+                .filter(|(table, _count)| !skipped.contains(*table))
+                .fold(0_usize, |sum, (_table, count)| sum.saturating_add(*count)),
         )
     }
 
@@ -553,7 +625,12 @@ fn load_with_held(
             report,
         };
         let run_log = context.sink.record_run(target, &run).await;
-        LoadOutcome { load, run_log }
+        let mistyped = context.sink.mistyped_tables(target).await;
+        LoadOutcome {
+            load,
+            run_log,
+            mistyped,
+        }
     })
 }
 
@@ -601,7 +678,7 @@ pub(crate) fn load_folders<Out: Write, Err: Write>(
         );
     };
     let outcome = load_with_held(context, (target, started), &batch, &held);
-    let exit = finish((&outcome, held.total()), out, err);
+    let exit = finish((&outcome, held.outside(&outcome.mistyped)), out, err);
     if write_held_back(&unreadable, held.dropped, out).is_err() {
         return fail(
             err,

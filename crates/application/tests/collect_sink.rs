@@ -455,10 +455,15 @@ mod tests {
             ]
         );
         for table in SinkTable::ALL {
-            let expected = if table == SinkTable::CurrentHoldings {
-                TableWriteMode::Overwrite
-            } else {
-                TableWriteMode::AppendOnly
+            let expected = match table {
+                SinkTable::CurrentHoldings => TableWriteMode::Overwrite,
+                SinkTable::AccountSummaries => TableWriteMode::UpdateByKey,
+                SinkTable::HoldingSnapshots
+                | SinkTable::Transactions
+                | SinkTable::Disclosures
+                | SinkTable::News
+                | SinkTable::DailyPrices
+                | SinkTable::RunLog => TableWriteMode::AppendOnly,
             };
             assert_eq!(table.write_mode(), expected, "{table}");
         }

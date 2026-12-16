@@ -20,6 +20,7 @@ pub mod toss;
 pub mod toss_lock;
 mod toss_records;
 mod toss_store;
+mod toss_summary;
 mod toss_support;
 pub mod validate;
 

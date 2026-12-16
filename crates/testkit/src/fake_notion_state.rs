@@ -423,6 +423,25 @@ impl FakeState {
             )
     }
 
+    fn add_column(next: &mut Map<String, Value>, name: &str, change: &Value) -> Option<()> {
+        if let Some(existing) = next.get(name) {
+            return (Self::property_kind(existing) == Self::property_kind(change)).then_some(());
+        }
+        let _added = next.insert(String::from(name), change.clone());
+        Some(())
+    }
+
+    fn value_kind(value: &Value) -> String {
+        value
+            .as_object()
+            .and_then(|fields| {
+                fields
+                    .keys()
+                    .find(|key| key.as_str() != "id" && key.as_str() != "type")
+            })
+            .map_or_else(String::new, Clone::clone)
+    }
+
     fn renamed_schema(
         schema: &Value,
         changes: &Map<String, Value>,
@@ -430,7 +449,10 @@ impl FakeState {
         let mut next = schema.as_object().cloned()?;
         let mut moves = Vec::new();
         for (target, change) in changes {
-            let new_name = change.get("name").and_then(Value::as_str)?;
+            let Some(new_name) = change.get("name").and_then(Value::as_str) else {
+                Self::add_column(&mut next, target, change)?;
+                continue;
+            };
             let old_name = next
                 .iter()
                 .find(|(name, config)| {
@@ -462,6 +484,9 @@ impl FakeState {
         let Some(current) = self.databases.get(index) else {
             return Reply::error(404, "object_not_found");
         };
+        if current.schema.is_null() {
+            return Reply::ok(Self::data_source_json(current));
+        }
         let Some((schema, moves)) = Self::renamed_schema(&current.schema, changes) else {
             return Reply::error(400, "validation_error");
         };
@@ -498,9 +523,13 @@ impl FakeState {
         else {
             return false;
         };
-        properties
-            .and_then(Value::as_object)
-            .is_some_and(|given| given.keys().any(|name| !schema.contains_key(name)))
+        properties.and_then(Value::as_object).is_some_and(|given| {
+            given.iter().any(|(name, value)| {
+                schema
+                    .get(name)
+                    .is_none_or(|config| Self::property_kind(config) != Self::value_kind(value))
+            })
+        })
     }
 
     fn create_page(&mut self, body: &Value) -> Reply {
@@ -681,5 +710,38 @@ impl FakeState {
             ("PATCH", ["v1", "data_sources", source]) => self.patch_data_source(source, body),
             _ => Reply::error(400, "invalid_request_url"),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::{Map, Value, json};
+
+    use super::FakeState;
+
+    fn change(name: &str, config: Value) -> Map<String, Value> {
+        let mut changes = Map::new();
+        let _fresh = changes.insert(String::from(name), config);
+        changes
+    }
+
+    #[test]
+    fn a_column_add_under_an_existing_name_must_keep_its_kind() {
+        let schema = json!({"환율": {"rich_text": {}}});
+        let other = change("환율", json!({"number": {"format": "number"}}));
+        assert_eq!(FakeState::renamed_schema(&schema, &other), None);
+        let same = change("환율", json!({"rich_text": {}}));
+        assert_eq!(
+            FakeState::renamed_schema(&schema, &same),
+            Some((schema.clone(), Vec::new()))
+        );
+        let fresh = change("오늘 손익(원)", json!({"number": {"format": "won"}}));
+        assert_eq!(
+            FakeState::renamed_schema(&schema, &fresh),
+            Some((
+                json!({"환율": {"rich_text": {}}, "오늘 손익(원)": {"number": {"format": "won"}}}),
+                Vec::new()
+            ))
+        );
     }
 }

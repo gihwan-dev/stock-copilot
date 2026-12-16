@@ -40,6 +40,7 @@ pub struct HoldingFields {
     pub pnl_krw: Option<String>,
     pub return_rate: Option<String>,
     pub weight: Option<String>,
+    pub concentration: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -75,6 +76,9 @@ pub struct SummaryFields {
     pub hhi: Option<String>,
     pub effective_holdings: Option<String>,
     pub concentration: Option<String>,
+    pub fx_rate: Option<String>,
+    pub fx_as_of: Option<String>,
+    pub daily_pnl_krw: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -236,6 +240,11 @@ fn holding(fields: HoldingFields) -> Field<HoldingLine> {
         pnl_krw: optional("pnl_krw", fields.pnl_krw, validate::decimal)?,
         return_rate: optional("return_rate", fields.return_rate, validate::decimal)?,
         weight: optional("weight", fields.weight, validate::decimal)?,
+        concentration: optional(
+            "concentration",
+            fields.concentration,
+            validate::broker_select,
+        )?,
     })
 }
 
@@ -264,6 +273,9 @@ fn summary(fields: SummaryFields) -> Field<CollectRecord> {
             fields.concentration,
             validate::broker_select,
         )?,
+        fx_rate: optional("fx_rate", fields.fx_rate, number)?,
+        fx_as_of: optional("fx_as_of", fields.fx_as_of, validate::instant)?,
+        daily_pnl_krw: optional("daily_pnl_krw", fields.daily_pnl_krw, number)?,
     }))
 }
 

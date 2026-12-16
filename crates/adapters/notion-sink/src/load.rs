@@ -1,8 +1,8 @@
 use std::collections::BTreeSet;
 
 use application::{
-    AccountLabel, CollectBatch, CollectRecord, CurrentHoldings, RowCount, SinkTable, TableCounts,
-    TableWriteMode, TradeCancel,
+    AccountLabel, CollectBatch, CollectRecord, CurrentHoldings, RowCount, SinkFailure, SinkTable,
+    TableCounts, TableWriteMode, TradeCancel,
 };
 use serde_json::json;
 
@@ -13,7 +13,7 @@ use crate::rows::{
     Row, current_holding_row, disclosure_row, holding_key, news_row, price_row, snapshot_row,
     summary_row, trade_key, transaction_row,
 };
-use crate::tables::{data_source, rename_in_source};
+use crate::tables::{EvolveFailure, data_source, evolve_in_source};
 use crate::wire::ExistingRow;
 
 pub(crate) fn record_rows(record: &CollectRecord) -> Vec<Result<Row, PropertyError>> {
@@ -129,6 +129,23 @@ async fn upsert(
         }
         Err(_failure) => add_failed(counts),
     }
+}
+
+async fn update_by_key(
+    http: &NotionHttp,
+    source: &str,
+    existing: Existing,
+    records: &[&CollectRecord],
+) -> TableCounts {
+    let mut counts = TableCounts::default();
+    let mut pages = existing;
+    for built in records.iter().flat_map(|record| record_rows(record)) {
+        match built {
+            Ok(row) => upsert(http, source, &mut pages, row, &mut counts).await,
+            Err(_error) => add_failed(&mut counts),
+        }
+    }
+    counts
 }
 
 async fn archive(http: &NotionHttp, page_ids: Vec<String>, counts: &mut TableCounts) {
@@ -258,6 +275,7 @@ async fn fill(
             let added = append(http, source, &unique, records).await;
             added.plus(withdraw(http, &unique, records).await)
         }
+        TableWriteMode::UpdateByKey => update_by_key(http, source, unique, records).await,
         TableWriteMode::Overwrite => {
             let holdings = split_holdings(records, &mut counts);
             overwrite(http, source, unique, &holdings).await
@@ -272,6 +290,7 @@ pub(crate) enum Columns {
     Checked,
     Unrenamed,
     Uncreated,
+    Mistyped,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -284,16 +303,38 @@ async fn opened(
     http: &NotionHttp,
     (table, database_id): (SinkTable, &str),
     rename: Rename,
-) -> Result<(String, Existing), application::SinkFailure> {
+) -> Result<(String, Existing), SinkFailure> {
     let source = data_source(http, database_id).await?;
     match rename {
         Rename::Ask => {
-            let _renamed = rename_in_source(http, table, &source).await?;
+            let _evolved = evolve_in_source(http, table, &source)
+                .await
+                .map_err(|failure| match failure {
+                    EvolveFailure::Check(cause)
+                    | EvolveFailure::Rename(cause)
+                    | EvolveFailure::Add(cause) => cause,
+                })?;
         }
         Rename::Skip => {}
     }
     let rows = existing(http, &source).await?;
     Ok((source, rows))
+}
+
+pub(crate) const fn columns_after(failure: SinkFailure) -> Option<Columns> {
+    match failure {
+        SinkFailure::ColumnTypeMismatch => Some(Columns::Mistyped),
+        SinkFailure::Unauthorized
+        | SinkFailure::ParentNotFound
+        | SinkFailure::TablesMissing
+        | SinkFailure::RateLimited
+        | SinkFailure::ServiceTrouble
+        | SinkFailure::Unreachable
+        | SinkFailure::Rejected
+        | SinkFailure::InvalidResponse
+        | SinkFailure::DuplicateTables
+        | SinkFailure::InvalidRecord => None,
+    }
 }
 
 pub(crate) fn all_failed(table: SinkTable, batch: &CollectBatch) -> TableCounts {
@@ -314,27 +355,31 @@ pub(crate) async fn load_table(
     (table, database_id): (SinkTable, &str),
     batch: &CollectBatch,
     columns: Columns,
-) -> TableCounts {
+) -> (TableCounts, Option<Columns>) {
     let records: Vec<&CollectRecord> = batch
         .as_records()
         .iter()
         .filter(|record| record.table() == table)
         .collect();
     let prepared = match columns {
-        Columns::Unrenamed => None,
-        Columns::Unchecked | Columns::Uncreated => {
-            opened(http, (table, database_id), Rename::Ask).await.ok()
-        }
-        Columns::Checked => opened(http, (table, database_id), Rename::Skip).await.ok(),
+        Columns::Unrenamed | Columns::Mistyped => Err(None),
+        Columns::Unchecked | Columns::Uncreated => opened(http, (table, database_id), Rename::Ask)
+            .await
+            .map_err(Some),
+        Columns::Checked => opened(http, (table, database_id), Rename::Skip)
+            .await
+            .map_err(Some),
+    };
+    let failed = TableCounts {
+        failed: records.iter().fold(RowCount::default(), |sum, record| {
+            sum.plus(planned_rows(record))
+        }),
+        ..TableCounts::default()
     };
     match prepared {
-        Some((source, existing)) => fill(http, table, &source, existing, &records).await,
-        None => TableCounts {
-            failed: records.iter().fold(RowCount::default(), |sum, record| {
-                sum.plus(planned_rows(record))
-            }),
-            ..TableCounts::default()
-        },
+        Ok((source, existing)) => (fill(http, table, &source, existing, &records).await, None),
+        Err(Some(failure)) => (failed, columns_after(failure)),
+        Err(None) => (failed, None),
     }
 }
 

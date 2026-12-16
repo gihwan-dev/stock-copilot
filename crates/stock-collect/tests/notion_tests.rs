@@ -521,7 +521,7 @@ mod tests {
         assert!(
             second
                 .stdout
-                .contains("합계: 추가 0, 갱신 1, 건너뜀 6, 실패 0, 보관 0"),
+                .contains("합계: 추가 0, 갱신 2, 건너뜀 5, 실패 0, 보관 0"),
             "{}",
             second.stdout
         );
@@ -531,7 +531,7 @@ mod tests {
         let last = runs.last().expect("run");
         assert_eq!(
             last.properties.pointer("/건너뜀/number"),
-            Some(&serde_json::json!(6_u8))
+            Some(&serde_json::json!(5_u8))
         );
         assert_eq!(
             last.properties.pointer("/대상/select/name"),

@@ -169,6 +169,11 @@ fn existing_lines(file: OutFile, path: &Path) -> Result<Existing, StoreFailure> 
     Ok(found)
 }
 
+pub(crate) fn recorded_keys(dir: &Path, file: OutFile) -> Result<BTreeSet<String>, StoreFailure> {
+    let found = existing_lines(file, &dir.join(file.file_name()))?;
+    Ok(found.kept.into_iter().map(|(key, _line)| key).collect())
+}
+
 fn stale(line: &str, prune: &Prune) -> Option<()> {
     let value = serde_json::from_str::<Value>(line).ok()?;
     let account = value.get("account").and_then(Value::as_str)?;

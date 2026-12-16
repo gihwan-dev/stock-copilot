@@ -153,6 +153,7 @@ pub struct HoldingLine {
     pub pnl_krw: Option<DecimalText>,
     pub return_rate: Option<DecimalText>,
     pub weight: Option<DecimalText>,
+    pub concentration: Option<BrokerText>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -185,6 +186,9 @@ pub struct AccountSummary {
     pub hhi: Option<DecimalText>,
     pub effective_holdings: Option<DecimalText>,
     pub concentration: Option<BrokerText>,
+    pub fx_rate: Option<DecimalText>,
+    pub fx_as_of: Option<RecordInstant>,
+    pub daily_pnl_krw: Option<DecimalText>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

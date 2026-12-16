@@ -40,6 +40,17 @@ impl PropertyKind {
             Self::Url => json!({ "url": {} }),
         }
     }
+
+    pub(crate) const fn type_name(self) -> &'static str {
+        match self {
+            Self::Title => "title",
+            Self::RichText => "rich_text",
+            Self::Number | Self::Won => "number",
+            Self::Select => "select",
+            Self::Date => "date",
+            Self::Url => "url",
+        }
+    }
 }
 
 fn bounded(text: &str) -> Result<&str, PropertyError> {
@@ -84,6 +95,10 @@ pub(crate) fn select(text: Option<&str>) -> Result<Value, PropertyError> {
 
 pub(crate) fn date(text: &str) -> Value {
     json!({ "date": { "start": text } })
+}
+
+pub(crate) fn empty_date() -> Value {
+    json!({ "date": null })
 }
 
 pub(crate) fn url(text: &str) -> Value {

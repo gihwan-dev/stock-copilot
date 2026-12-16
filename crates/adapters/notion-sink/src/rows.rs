@@ -5,9 +5,12 @@ use application::{
 use serde_json::Value;
 
 use crate::properties::{
-    Properties, PropertyError, date, key_part, number, rich_text, select, title, url,
+    Properties, PropertyError, date, empty_date, key_part, number, rich_text, select, title, url,
 };
-use crate::schema::{ACCOUNT_PROPERTY, KEY_PROPERTY, TRADE_TIME_PROPERTY};
+use crate::schema::{
+    ACCOUNT_PROPERTY, CASH_PROPERTY, KEY_PROPERTY, MAX_HOLDING_PROPERTY, MAX_SECTOR_PROPERTY,
+    TOP3_PROPERTY, TRADE_TIME_PROPERTY, WEIGHT_PROPERTY,
+};
 
 #[derive(Debug)]
 pub(crate) struct Row {
@@ -71,8 +74,18 @@ fn holding_properties(
         .set("매입금액(원)", number(line.cost_krw.as_ref())?)
         .set("원화 손익", number(line.pnl_krw.as_ref())?)
         .set("손익률(%)", number(line.return_rate.as_ref())?)
-        .set("비중(%)", number(line.weight.as_ref())?);
+        .set(WEIGHT_PROPERTY, number(line.weight.as_ref())?)
+        .set("종목", select(Some(instrument_choice(line)))?)
+        .set("쏠림", select(broker(line.concentration.as_ref()))?);
     Ok(properties)
+}
+
+fn instrument_choice(line: &HoldingLine) -> &str {
+    let name = line.name.as_str();
+    match select(Some(name)) {
+        Ok(_) => name,
+        Err(_) => line.symbol.as_str(),
+    }
 }
 
 pub(crate) fn current_holding_row(
@@ -102,16 +115,18 @@ fn summary_numbers(
 ) -> Result<(), PropertyError> {
     let fields = [
         ("총평가금액(원)", summary.total_market_value_krw.as_ref()),
-        ("예수금(원)", summary.cash_krw.as_ref()),
+        (CASH_PROPERTY, summary.cash_krw.as_ref()),
         ("총자산(원)", summary.total_assets_krw.as_ref()),
         ("평가 손익(원)", summary.unrealized_pnl_krw.as_ref()),
         ("실현 손익(원)", summary.realized_pnl_krw.as_ref()),
         ("수익률(%)", summary.return_rate.as_ref()),
-        ("최대 종목 비중(%)", summary.max_holding_weight.as_ref()),
-        ("상위 3종목 합(%)", summary.top3_weight.as_ref()),
-        ("최대 섹터 비중(%)", summary.max_sector_weight.as_ref()),
+        (MAX_HOLDING_PROPERTY, summary.max_holding_weight.as_ref()),
+        (TOP3_PROPERTY, summary.top3_weight.as_ref()),
+        (MAX_SECTOR_PROPERTY, summary.max_sector_weight.as_ref()),
         ("HHI", summary.hhi.as_ref()),
         ("실효 종목 수", summary.effective_holdings.as_ref()),
+        ("환율", summary.fx_rate.as_ref()),
+        ("오늘 손익(원)", summary.daily_pnl_krw.as_ref()),
     ];
     for (name, value) in fields {
         properties.set(name, number(value)?);
@@ -124,7 +139,14 @@ pub(crate) fn summary_row(summary: &AccountSummary) -> Result<Row, PropertyError
     properties
         .set("날짜", date(summary.date.as_str()))
         .set(ACCOUNT_PROPERTY, select(Some(summary.account.as_str()))?)
-        .set("쏠림 상태", select(broker(summary.concentration.as_ref()))?);
+        .set("쏠림 상태", select(broker(summary.concentration.as_ref()))?)
+        .set(
+            "환율 기준 시각",
+            summary
+                .fx_as_of
+                .as_ref()
+                .map_or_else(empty_date, |found| date(found.as_str())),
+        );
     summary_numbers(summary, &mut properties)?;
     let key = joined_key(&[summary.date.as_str(), summary.account.as_str()])?;
     finish(key, properties)
