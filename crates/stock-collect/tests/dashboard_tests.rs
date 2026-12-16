@@ -1876,4 +1876,30 @@ mod tests {
             assert_eq!(text.matches(piece).count(), 0, "{piece} in {text}");
         }
     }
+
+    #[test]
+    fn a_copied_block_given_another_tab_is_still_kept() {
+        let setup = Setup::new("copy-tab");
+        assert_clean_run(&setup.sync());
+        let table = setup.view_named("쏠림 표");
+        setup.notion.copy_view_block(&table.id);
+        assert_stable(&setup.sync());
+        let copy = setup
+            .views()
+            .into_iter()
+            .find(|view| view.name == "쏠림 표" && view.id != table.id)
+            .expect("copy");
+        setup.notion.add_nameless_view(&copy.id);
+        assert_stable(&setup.sync());
+        let tables: Vec<String> = setup
+            .views()
+            .into_iter()
+            .filter(|view| view.name == "쏠림 표")
+            .map(|view| view.id)
+            .collect();
+        assert_eq!(tables.len(), 2, "{tables:?}");
+        assert!(tables.contains(&copy.id), "{tables:?}");
+        assert!(tables.contains(&table.id), "{tables:?}");
+        assert_no_trash(&setup);
+    }
 }

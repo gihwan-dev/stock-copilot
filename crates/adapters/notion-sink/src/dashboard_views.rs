@@ -456,10 +456,11 @@ async fn survey(http: &NotionHttp, page_id: &str, sources: &[&str]) -> Result<Su
 async fn remove(
     http: &NotionHttp,
     found: &Found,
+    keep: &Found,
     survey: &mut Survey,
 ) -> Result<Option<()>, SinkFailure> {
     let siblings = survey.siblings.get(&found.container).copied().unwrap_or(1);
-    if siblings <= 1 {
+    if siblings <= 1 || found.container != keep.container {
         return Ok(None);
     }
     let url = http.url(&format!("/v1/views/{}", found.id))?;
@@ -553,8 +554,16 @@ async fn settle(
         .cloned()
         .collect();
     candidates.sort_by(|left, right| left.rank.cmp(&right.rank));
+    let Some(keep) = candidates.first() else {
+        create(http, placement).await?;
+        counts.created = counts.created.plus_one();
+        survey
+            .notes
+            .push(note(head(placement, "created"), &[], None));
+        return Ok(());
+    };
     for found in candidates.iter().skip(1) {
-        let result = match remove(http, found, survey).await? {
+        let result = match remove(http, found, keep, survey).await? {
             Some(()) => {
                 counts.removed = counts.removed.plus_one();
                 "removed"
@@ -565,29 +574,18 @@ async fn settle(
             .notes
             .push(note(head(placement, result), &[], Some(&found.view)));
     }
-    match candidates.first() {
-        None => {
-            create(http, placement).await?;
-            counts.created = counts.created.plus_one();
-            survey
-                .notes
-                .push(note(head(placement, "created"), &[], None));
+    let (drift, checks) = judge(&keep.view, &placement.wanted.checks);
+    let result = match drift {
+        Drift::Settled => "same",
+        Drift::Drifted => {
+            amend(http, keep, placement.wanted).await?;
+            counts.updated = counts.updated.plus_one();
+            "patched"
         }
-        Some(found) => {
-            let (drift, checks) = judge(&found.view, &placement.wanted.checks);
-            let result = match drift {
-                Drift::Settled => "same",
-                Drift::Drifted => {
-                    amend(http, found, placement.wanted).await?;
-                    counts.updated = counts.updated.plus_one();
-                    "patched"
-                }
-            };
-            survey
-                .notes
-                .push(note(head(placement, result), &checks, Some(&found.view)));
-        }
-    }
+    };
+    survey
+        .notes
+        .push(note(head(placement, result), &checks, Some(&keep.view)));
     Ok(())
 }
 
