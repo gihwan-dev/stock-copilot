@@ -26,7 +26,7 @@ mod tests {
     use stock_collect::toss_lock::default_lock_path;
     use testkit::{
         FakeNotion, FakeNotionFault, FakeNotionRequest, FakeNotionView, FakeToss, FakeTossReply,
-        FakeTrash,
+        FakeTrash, FakeViewEcho,
     };
 
     const CLIENT_ID: &str = "cid-qzxMARKERid-4417";
@@ -204,9 +204,14 @@ mod tests {
         sources_port: u16,
         notion_port: u16,
         notion_clock: Arc<VirtualTime>,
+        view_log: Option<PathBuf>,
     }
 
     impl CollectPlatform for Platform {
+        fn view_log(&self) -> Option<PathBuf> {
+            self.view_log.clone()
+        }
+
         fn notion_runtime(&self) -> Option<NotionRuntime> {
             let clock: Arc<dyn WallClock> = Arc::<VirtualTime>::clone(&self.notion_clock);
             Some(NotionRuntime {
@@ -513,6 +518,7 @@ mod tests {
         notion: FakeNotion,
         scratch: Scratch,
         notion_clock: Arc<VirtualTime>,
+        view_log: Option<PathBuf>,
     }
 
     struct Outcome {
@@ -545,7 +551,13 @@ mod tests {
                 notion,
                 scratch,
                 notion_clock: Arc::new(VirtualTime::starting(1_797_292_800)),
+                view_log: None,
             }
+        }
+
+        fn logging_views(mut self) -> Self {
+            self.view_log = Some(self.scratch.0.join("view-notes.jsonl"));
+            self
         }
 
         fn home(&self) -> PathBuf {
@@ -567,6 +579,7 @@ mod tests {
                 sources_port: self.sources.port(),
                 notion_port: self.notion.port(),
                 notion_clock: Arc::clone(&self.notion_clock),
+                view_log: self.view_log.clone(),
             }
         }
 
@@ -874,6 +887,166 @@ mod tests {
         assert_ne!(summaries, holdings);
         assert_ne!(trades, holdings);
         assert_ne!(trades, summaries);
+    }
+
+    #[test]
+    fn views_echoed_with_server_defaults_and_encoded_ids_are_left_alone() {
+        let setup = Setup::new("echo");
+        setup.notion.echo_views(FakeViewEcho::Decorated);
+        let first = setup.sync();
+        assert_clean_run(&first);
+        assert!(
+            first
+                .stdout
+                .contains("보기 새로 만든 것 6개, 고친 것 0개, 정리 0개"),
+            "{}",
+            first.stdout
+        );
+        let echoed = setup
+            .notion
+            .view_json(&setup.view_named("최근 거래").id)
+            .expect("view");
+        assert_eq!(echoed["configuration"]["show_legend"], json!(true));
+        assert_eq!(echoed["sorts"][0]["type"], "property");
+        assert_ne!(echoed["sorts"][0]["property"], "결제 처리 시각");
+        let views = setup.views();
+        let second = setup.sync();
+        assert_clean_run(&second);
+        assert!(
+            second
+                .stdout
+                .contains("보기 새로 만든 것 0개, 고친 것 0개, 정리 0개"),
+            "{}",
+            second.stdout
+        );
+        assert_eq!(setup.views(), views);
+        let patches = setup
+            .notion
+            .requests()
+            .iter()
+            .filter(|request| request.verb == "PATCH" && request.path.starts_with("/v1/views/"))
+            .count();
+        assert_eq!(patches, 0);
+
+        let drifted = setup.view_named("종목별 손익");
+        setup
+            .notion
+            .set_view_configuration(&drifted.id, &json!({"type": "chart", "chart_type": "line"}));
+        let third = setup.sync();
+        assert_clean_run(&third);
+        assert!(
+            third
+                .stdout
+                .contains("보기 새로 만든 것 0개, 고친 것 1개, 정리 0개"),
+            "{}",
+            third.stdout
+        );
+        assert_eq!(
+            setup.view_named("종목별 손익").configuration["chart_type"],
+            "column"
+        );
+    }
+
+    fn note_lines(setup: &Setup) -> Vec<Value> {
+        let path = setup.scratch.0.join("view-notes.jsonl");
+        std::fs::read_to_string(path)
+            .expect("notes")
+            .lines()
+            .map(|line| serde_json::from_str(line).expect("note"))
+            .collect()
+    }
+
+    #[test]
+    fn view_notes_are_written_on_request_without_ids_tokens_or_account_numbers() {
+        let quiet = Setup::new("notes-off");
+        assert_clean_run(&quiet.sync());
+        assert!(!quiet.scratch.0.join("view-notes.jsonl").exists());
+
+        let setup = Setup::new("notes").logging_views();
+        setup.notion.echo_views(FakeViewEcho::Decorated);
+        assert_clean_run(&setup.sync());
+        assert_clean_run(&setup.sync());
+        let notes = note_lines(&setup);
+        assert_eq!(notes.len(), 12, "{notes:?}");
+        let results: Vec<&str> = notes
+            .iter()
+            .map(|note| note["result"].as_str().expect("result"))
+            .collect();
+        assert_eq!(results[..6], ["created"; 6]);
+        assert_eq!(results[6..], ["same"; 6]);
+        let names: Vec<String> = notes[6..]
+            .iter()
+            .map(|note| note["name"].as_str().expect("name").to_owned())
+            .collect();
+        assert_eq!(names, VIEW_NAMES.map(String::from));
+        let donut = &notes[6];
+        assert_eq!(donut["kind"], "chart");
+        assert_eq!(donut["response"]["configuration"]["chart_type"], "donut");
+        let checks = donut["checks"].as_array().expect("checks");
+        assert_eq!(checks.len(), 4);
+        for check in checks {
+            assert_eq!(check["verdict"], "same", "{check}");
+        }
+        assert_eq!(checks[1]["path"], "/configuration/x_axis/property_id");
+        assert_eq!(checks[1]["expected"]["name"], "종목");
+        assert_eq!(checks[1]["actual"], "id-%EC%A2%85%EB%AA%A9");
+
+        let text =
+            std::fs::read_to_string(setup.scratch.0.join("view-notes.jsonl")).expect("notes");
+        let mut hidden: Vec<String> = vec![
+            String::from(TEST_PAGE),
+            String::from(DATA_PAGE),
+            setup.page(),
+        ];
+        for view in setup.views() {
+            hidden.push(view.id.clone());
+            hidden.push(view.database.clone());
+            hidden.push(view.data_source.clone());
+        }
+        hidden.extend(
+            LEAKS
+                .iter()
+                .chain(ACCOUNT_SPELLINGS.iter())
+                .map(|needle| (*needle).to_owned()),
+        );
+        for needle in &hidden {
+            assert!(!text.contains(needle.as_str()), "{needle} in {text}");
+        }
+    }
+
+    #[test]
+    fn the_rate_line_shows_its_time_in_seoul_minutes() {
+        let setup = Setup::new("rate-line");
+        setup.toss.route(
+            "GET",
+            "/api/v1/buying-power",
+            Some("currency=USD"),
+            ok(&json!({"result": {"currency": "USD", "cashBuyingPower": "100.5"}})),
+        );
+        setup.toss.route(
+            "GET",
+            "/api/v1/exchange-rate",
+            None,
+            ok(&json!({"result": {"baseCurrency": "USD", "quoteCurrency": "KRW", "rate": "1351", "midRate": "1350.5",
+                "basisPoint": "0", "rateChangeType": "UP",
+                "validFrom": "2026-03-26T00:30:00Z", "validUntil": "2026-03-27T09:00:00+09:00"}})),
+        );
+        assert_clean_run(&setup.sync());
+        let record = summary_record(&setup);
+        assert_eq!(record["fx_rate"], "1350.5");
+        let block = setup.summary();
+        assert!(
+            block.contains("환율 1350.5원 · 기준 2026-03-26 09:30 (KST)"),
+            "{record} {block}"
+        );
+        let first = block.lines().next().expect("first line");
+        assert!(first.starts_with("마지막 동기화 "), "{first}");
+        assert!(first.ends_with(" (KST)"), "{first}");
+        assert_eq!(
+            first.chars().filter(|letter| *letter == ':').count(),
+            1,
+            "{first}"
+        );
     }
 
     #[test]
