@@ -286,22 +286,28 @@ struct Found {
     view: Value,
 }
 
-fn found_view(view: &Value, order: usize) -> Result<Found, SinkFailure> {
+fn found_view(view: &Value, order: usize) -> Result<Option<Found>, SinkFailure> {
     let id = notion_id(view, "/id")?;
     let text = |pointer: &str| {
         view.pointer(pointer)
             .and_then(Value::as_str)
             .map(String::from)
     };
-    Ok(Found {
-        name: text("/name").ok_or(SinkFailure::InvalidResponse)?,
-        container: notion_id(view, "/parent/database_id")?,
+    let Ok(container) = notion_id(view, "/parent/database_id") else {
+        return Ok(None);
+    };
+    Ok(Some(Found {
+        name: view
+            .pointer("/name")
+            .and_then(Value::as_str)
+            .map_or_else(String::new, String::from),
+        container,
         source: text("/data_source_id"),
         kind: text("/type"),
         rank: ranked(view, order, id.clone()),
         id,
         view: view.clone(),
-    })
+    }))
 }
 
 async fn listed_ids(http: &NotionHttp, source: &str) -> Result<Vec<String>, SinkFailure> {
@@ -334,7 +340,7 @@ async fn retrieved(
 ) -> Result<Option<Found>, SinkFailure> {
     let url = http.url(&format!("/v1/views/{id}"))?;
     match http.call_views(Verb::Get, &url, None).await {
-        Ok(view) => found_view(&view, order).map(Some),
+        Ok(view) => found_view(&view, order),
         Err(SinkFailure::ParentNotFound) => Ok(None),
         Err(failure) => Err(failure),
     }
@@ -347,21 +353,42 @@ fn compact(id: &str) -> String {
         .to_ascii_lowercase()
 }
 
+const MAX_BLOCK_HOPS: usize = 3;
+
+async fn found_or_gone(http: &NotionHttp, path: &str) -> Result<Option<Value>, SinkFailure> {
+    let url = http.url(path)?;
+    match http.call(Verb::Get, &url, None).await {
+        Ok(found) => Ok(Some(found)),
+        Err(SinkFailure::ParentNotFound) => Ok(None),
+        Err(failure) => Err(failure),
+    }
+}
+
 async fn on_page(
     http: &NotionHttp,
     container: &str,
     page_id: &str,
 ) -> Result<Option<()>, SinkFailure> {
-    let url = http.url(&format!("/v1/databases/{container}"))?;
-    match http.call(Verb::Get, &url, None).await {
-        Ok(database) => Ok(database
-            .pointer("/parent/page_id")
+    let Some(mut holder) = found_or_gone(http, &format!("/v1/databases/{container}")).await? else {
+        return Ok(None);
+    };
+    for _hop in 0..=MAX_BLOCK_HOPS {
+        if let Some(parent) = holder.pointer("/parent/page_id").and_then(Value::as_str) {
+            return Ok((compact(parent) == compact(page_id)).then_some(()));
+        }
+        let Some(block) = holder
+            .pointer("/parent/block_id")
             .and_then(Value::as_str)
-            .filter(|parent| compact(parent) == compact(page_id))
-            .map(|_parent| ())),
-        Err(SinkFailure::ParentNotFound) => Ok(None),
-        Err(failure) => Err(failure),
+            .map(String::from)
+        else {
+            return Ok(None);
+        };
+        match found_or_gone(http, &format!("/v1/blocks/{block}")).await? {
+            Some(above) => holder = above,
+            None => return Ok(None),
+        }
     }
+    Ok(None)
 }
 
 #[derive(Debug, Default)]
@@ -451,11 +478,10 @@ async fn create(http: &NotionHttp, placement: &Placement<'_>) -> Result<(), Sink
         attempt = attempt.saturating_add(1);
         http.back_off(attempt, wait).await;
         let again = survey(http, placement.page_id, &[placement.source.id.as_str()]).await?;
-        if again
-            .ours
-            .iter()
-            .any(|found| found.name == placement.spec.name)
-        {
+        if again.ours.iter().any(|found| {
+            found.name == placement.spec.name
+                && fits(found, placement.source, placement.wanted).is_some()
+        }) {
             return Ok(());
         }
         if attempt > SERVER_RETRIES {
@@ -498,23 +524,21 @@ async fn settle(
     let mut candidates: Vec<Found> = survey
         .ours
         .iter()
-        .filter(|found| found.name == placement.spec.name)
+        .filter(|found| {
+            found.name == placement.spec.name
+                && fits(found, placement.source, placement.wanted).is_some()
+        })
         .cloned()
         .collect();
     candidates.sort_by(|left, right| left.rank.cmp(&right.rank));
-    let keeper = candidates
-        .iter()
-        .position(|found| fits(found, placement.source, placement.wanted).is_some());
-    for (index, found) in candidates.iter().enumerate() {
-        if Some(index) != keeper {
-            remove(http, found, survey).await?;
-            counts.removed = counts.removed.plus_one();
-            survey
-                .notes
-                .push(note(head(placement, "removed"), &[], Some(&found.view)));
-        }
+    for found in candidates.iter().skip(1) {
+        remove(http, found, survey).await?;
+        counts.removed = counts.removed.plus_one();
+        survey
+            .notes
+            .push(note(head(placement, "removed"), &[], Some(&found.view)));
     }
-    match keeper.and_then(|index| candidates.get(index)) {
+    match candidates.first() {
         None => {
             create(http, placement).await?;
             counts.created = counts.created.plus_one();
