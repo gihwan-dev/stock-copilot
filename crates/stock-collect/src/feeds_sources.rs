@@ -7,18 +7,19 @@ use application::{
     Retention,
 };
 use domain::{
-    CalendarDate, DartReceiptNo, Disclosure, DisclosureSource, NormalizedUrl, ReceiptNo,
+    CalendarDate, DartReceiptNo, Disclosure, DisclosureSource, NormalizedUrl, ReceiptNo, Timestamp,
     UntrustedText,
 };
 use sources::{
-    DartDisclosureClient, DartDisclosurePage, HttpDataSource, KindFetchWindow, KindRejection,
-    ParsedFeedItem, SourceFetch, SourceFetchOutcome, SourceHttpClient, SourcePayload,
-    SourceRegistry, explain_kind_rss, http_error_to_information, http_status_to_error, parse_feed,
+    DartDisclosureClient, DartDisclosurePage, HttpDataSource, KindDisclosureEntry, KindFetchWindow,
+    KindRejection, ParsedFeedItem, SourceFetch, SourceFetchOutcome, SourceHttpClient,
+    SourcePayload, SourceRegistry, explain_kind_rss, http_error_to_information,
+    http_status_to_error, parse_feed,
 };
 
 use crate::feeds_budget::Allowance;
 use crate::feeds_progress::{PageMark, Progress};
-use crate::feeds_records::{Facts, FeedFailure, FeedNote, receipt_text};
+use crate::feeds_records::{Cap, Facts, FeedFailure, FeedNote, receipt_text};
 
 const DART_TODAY_RSS_URL: &str = "https://dart.fss.or.kr/api/todayRSS.xml";
 
@@ -31,6 +32,7 @@ pub(crate) struct Ledger {
     pub(crate) notes: BTreeMap<FeedNote, usize>,
     pub(crate) error: Option<InformationError>,
     pub(crate) pages: BTreeMap<CalendarDate, PageMark>,
+    pub(crate) cap: Cap,
 }
 
 #[derive(Debug, Default)]
@@ -52,6 +54,10 @@ impl Sidecar {
         let mut ledger = self.ledger();
         let _fresh = ledger.failures.insert(FeedFailure::from(error));
         ledger.error = Some(ledger.error.unwrap_or(error));
+    }
+
+    fn reach(&self, later: BTreeSet<String>) {
+        self.ledger().cap = Cap::Reached(later);
     }
 
     fn mark(&self, day: CalendarDate, mark: PageMark) {
@@ -163,6 +169,48 @@ pub(crate) async fn fetched(
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Order {
+    NewestFirst,
+    Mixed,
+}
+
+fn order(times: impl Iterator<Item = PublicationTime>) -> Order {
+    let known: Vec<Timestamp> = times
+        .filter_map(|time| match time {
+            PublicationTime::Known(at) => Some(at),
+            PublicationTime::NotProvided => None,
+        })
+        .collect();
+    if known
+        .iter()
+        .zip(known.iter().skip(1))
+        .all(|(earlier, later)| earlier >= later)
+    {
+        Order::NewestFirst
+    } else {
+        Order::Mixed
+    }
+}
+
+fn later_than_tail(entries: &[KindDisclosureEntry]) -> BTreeSet<String> {
+    let timed: Vec<(&KindDisclosureEntry, Timestamp)> = entries
+        .iter()
+        .filter_map(|entry| match entry.published_at() {
+            PublicationTime::Known(at) => Some((entry, at)),
+            PublicationTime::NotProvided => None,
+        })
+        .collect();
+    let Some(tail) = timed.iter().map(|(_entry, at)| *at).min() else {
+        return BTreeSet::new();
+    };
+    timed
+        .into_iter()
+        .filter(|(_entry, at)| *at > tail)
+        .map(|(entry, _at)| receipt_text(entry.disclosure()).to_owned())
+        .collect()
+}
+
 #[derive(Debug)]
 pub(crate) struct KindFeed<'a> {
     pub(crate) client: &'a SourceHttpClient,
@@ -191,7 +239,10 @@ impl NewsFeed for KindFeed<'_> {
         }
         self.sidecar.note(FeedNote::Unreadable, report.skipped);
         if report.entries.len().saturating_add(report.skipped) >= usize::from(window.page_size()) {
-            self.sidecar.fail(FeedFailure::CapReached);
+            match order(report.entries.iter().map(KindDisclosureEntry::published_at)) {
+                Order::NewestFirst => self.sidecar.reach(later_than_tail(&report.entries)),
+                Order::Mixed => self.sidecar.fail(FeedFailure::CapReached),
+            }
         }
         let now = self.client.now();
         let mut observations = Vec::new();

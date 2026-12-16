@@ -15,6 +15,7 @@ use application::{
 use domain::{
     CalendarDate, CalendarYear, DataSource, Nanosecond, SpanSeconds, TimeSpan, Timestamp,
 };
+use serde_json::Value;
 use sources::{
     DartDisclosureClient, FredSeries, HttpDataSource, PressMacroSource, RssNewsFeed,
     SourceEndpoint, SourceHttpClient, SourcePayload, SourceWait, TreasuryTenor, UsMacroClient,
@@ -29,7 +30,9 @@ use crate::feeds_anchor::{Span, span};
 use crate::feeds_budget::Allowance;
 use crate::feeds_progress::Progress;
 pub use crate::feeds_records::source_name;
-use crate::feeds_records::{FeedFailure, FeedNote, Health, Idle, Line, Remark, Row, macro_record};
+use crate::feeds_records::{
+    Cap, FeedFailure, FeedNote, Health, Idle, Line, Remark, Row, macro_record,
+};
 use crate::feeds_sources::{
     DartApiFeed, DartRssFeed, KindFeed, Ledger, Sidecar, Watched, cut_off, fetched,
 };
@@ -37,7 +40,7 @@ use crate::feeds_store::{Arrival, Arrivals, Discard, FileStatuses};
 use crate::notion::{CollectPlatform, WallClock};
 use crate::secret_store::EnvSecretStore;
 use crate::toss::{Placement, placement};
-use crate::toss_records::OutFile;
+use crate::toss_records::{OutFile, Overlap};
 use crate::toss_store::{Completeness, Counts, Store, damaged_state, prepare_dir};
 use crate::toss_support::LiveClock;
 use crate::write_line;
@@ -163,6 +166,7 @@ fn finish(
         row.note(note, count);
     }
     row.pages = ledger.pages;
+    row.cap = ledger.cap;
     match round.map(|found| found.outcome) {
         Ok(
             FeedRoundOutcome::Collected | FeedRoundOutcome::NoData | FeedRoundOutcome::SourceFailed,
@@ -419,8 +423,37 @@ async fn gather(kit: &Kit<'_>) -> Vec<Row> {
     rows
 }
 
+fn judge_caps(store: &mut Store, rows: &mut [Row]) {
+    for row in rows.iter_mut() {
+        let later: Vec<Value> = match &row.cap {
+            Cap::Clear => continue,
+            Cap::Reached(receipts) => row
+                .records
+                .iter()
+                .filter(|record| {
+                    record
+                        .get("id")
+                        .and_then(Value::as_str)
+                        .is_some_and(|id| receipts.contains(id))
+                })
+                .cloned()
+                .collect(),
+        };
+        let before = store.repaired(row.file);
+        match store.overlap(row.file, &later) {
+            Ok(Overlap::Overlaps) => {}
+            Ok(Overlap::Apart) | Err(_) => row.fail(FeedFailure::CapReached),
+        }
+        row.note(
+            FeedNote::Repaired,
+            store.repaired(row.file).saturating_sub(before),
+        );
+    }
+}
+
 fn store_rows(dir: &Path, rows: &mut [Row]) -> Vec<Option<Counts>> {
     let mut store = Store::open(dir);
+    judge_caps(&mut store, rows);
     let mut counts = Vec::new();
     for row in rows.iter_mut() {
         if row.idle.is_some() {
