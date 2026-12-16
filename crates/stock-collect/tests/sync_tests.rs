@@ -2049,4 +2049,332 @@ mod tests {
         );
         assert_not_made(&outcome, "실행 기록");
     }
+
+    mod summary_sync {
+        use notion_sink::{CASH_PROPERTY, KEY_PROPERTY, LEGACY_CASH_PROPERTY, column_names};
+        use serde_json::{Map, Value, json};
+        use stock_collect::exit::CollectExit;
+        use testkit::{FakeNotion, FakeNotionRow};
+
+        use super::{
+            DATA_PAGE, FULL_ENV, NOTION_TOKEN, News, Platform, Setup, TEST_PAGE, load_from, ok,
+            run_on,
+        };
+
+        const SUMMARY: &str = "계좌 요약";
+        const ADDED_HOLDING: [&str; 2] = ["종목", "쏠림"];
+        const ADDED_SUMMARY: [&str; 3] = ["환율", "환율 기준 시각", "오늘 손익(원)"];
+
+        fn route_dollars(setup: &Setup, krw: &str) {
+            setup.toss.route(
+                "GET",
+                "/api/v1/buying-power",
+                Some("currency=KRW"),
+                ok(&json!({"result": {"currency": "KRW", "cashBuyingPower": krw}})),
+            );
+            setup.toss.route(
+                "GET",
+                "/api/v1/buying-power",
+                Some("currency=USD"),
+                ok(&json!({"result": {"currency": "USD", "cashBuyingPower": "100.5"}})),
+            );
+            setup.toss.route(
+                "GET",
+                "/api/v1/exchange-rate",
+                None,
+                ok(&json!({"result": {"baseCurrency": "USD", "quoteCurrency": "KRW", "rate": "1351", "midRate": "1350.5",
+                    "basisPoint": "0", "rateChangeType": "UP",
+                    "validFrom": "2026-03-26T09:00:00+09:00", "validUntil": "2026-03-27T09:00:00+09:00"}})),
+            );
+        }
+
+        fn only_summary(notion: &FakeNotion) -> FakeNotionRow {
+            let rows = notion.active_rows(TEST_PAGE, SUMMARY);
+            assert_eq!(rows.len(), 1, "{rows:?}");
+            rows.into_iter().next().expect("summary row")
+        }
+
+        fn number(row: &FakeNotionRow, name: &str) -> Value {
+            row.properties
+                .pointer(&format!("/{name}/number"))
+                .cloned()
+                .unwrap_or(Value::Null)
+        }
+
+        #[test]
+        fn sync_keeps_one_summary_row_a_day_updates_it_and_leaks_no_account_number() {
+            let setup = Setup::new("summary-sync", News::Clean);
+            route_dollars(&setup, "5000000");
+            let first = setup.sync();
+            assert_eq!(
+                first.exit,
+                CollectExit::Success,
+                "{}\n{}",
+                first.stdout,
+                first.stderr
+            );
+            let row = only_summary(&setup.notion);
+            assert_eq!(row.key, "2026-03-26|계좌 1");
+            assert_eq!(number(&row, CASH_PROPERTY), json!(5_135_725.0_f64));
+            assert_eq!(number(&row, "총평가금액(원)"), json!(1_440_000.0_f64));
+            assert_eq!(number(&row, "총자산(원)"), json!(6_575_725.0_f64));
+            assert_eq!(number(&row, "환율"), json!(1350.5_f64));
+            assert_eq!(
+                row.properties.pointer("/환율 기준 시각/date/start"),
+                Some(&json!("2026-03-26T09:00:00+09:00"))
+            );
+            assert_eq!(number(&row, "실현 손익(원)"), Value::Null);
+            let holdings = setup.notion.active_rows(TEST_PAGE, "현재 보유");
+            assert_eq!(holdings.len(), 2);
+            for holding in &holdings {
+                assert!(
+                    holding.properties.pointer("/종목/select/name").is_some(),
+                    "{holding:?}"
+                );
+                assert!(
+                    holding.properties.pointer("/쏠림/select/name").is_some(),
+                    "{holding:?}"
+                );
+            }
+            setup.assert_nothing_leaked(&first);
+
+            route_dollars(&setup, "6000000");
+            let second = setup.sync();
+            assert_eq!(second.exit, CollectExit::Success, "{}", second.stderr);
+            let updated = only_summary(&setup.notion);
+            assert_eq!(updated.id, row.id);
+            assert_eq!(number(&updated, CASH_PROPERTY), json!(6_135_725.0_f64));
+            assert_eq!(
+                setup.notion.rows(TEST_PAGE, SUMMARY).len(),
+                1,
+                "no archived or duplicate summary rows"
+            );
+            let summary_lines =
+                std::fs::read_to_string(setup.toss_dir().join("account_summary.jsonl"))
+                    .expect("summary file");
+            assert_eq!(summary_lines.lines().count(), 1);
+            setup.assert_nothing_leaked(&second);
+        }
+
+        #[test]
+        fn notion_load_from_the_toss_folder_keeps_one_summary_row() {
+            let setup = Setup::new("summary-from", News::Clean);
+            route_dollars(&setup, "5000000");
+            assert_eq!(setup.sync().exit, CollectExit::Success);
+            let fresh = FakeNotion::start(NOTION_TOKEN, &[DATA_PAGE, TEST_PAGE]).expect("notion");
+            let platform = Platform {
+                notion_port: fresh.port(),
+                ..setup.platform()
+            };
+            let (init, _shown) = run_on(&platform, &["notion-init", "--target", "test"]);
+            assert_eq!(init, CollectExit::Success);
+            let (first, first_out) = load_from(&platform, &setup.toss_dir());
+            assert_eq!(first, CollectExit::Success, "{first_out}");
+            assert!(
+                first_out.contains("계좌 요약: 추가 1, 갱신 0"),
+                "{first_out}"
+            );
+            let row = only_summary(&fresh);
+            let (again, again_out) = load_from(&platform, &setup.toss_dir());
+            assert_eq!(again, CollectExit::Success, "{again_out}");
+            assert!(
+                again_out.contains("계좌 요약: 추가 0, 갱신 1"),
+                "{again_out}"
+            );
+            assert_eq!(only_summary(&fresh).id, row.id);
+            assert_eq!(
+                number(&only_summary(&fresh), CASH_PROPERTY),
+                json!(5_135_725.0_f64)
+            );
+        }
+
+        fn legacy_column(name: &'static str) -> (String, Value) {
+            let shown = if name == CASH_PROPERTY {
+                LEGACY_CASH_PROPERTY
+            } else {
+                name
+            };
+            let kind = if name == KEY_PROPERTY {
+                json!({"title": {}})
+            } else {
+                json!({"rich_text": {}})
+            };
+            (String::from(shown), kind)
+        }
+
+        fn legacy_schema(table: application::SinkTable, added: &[&str]) -> Value {
+            let schema: Map<String, Value> = column_names(table)
+                .into_iter()
+                .filter(|name| !added.contains(name))
+                .map(legacy_column)
+                .collect();
+            Value::Object(schema)
+        }
+
+        fn add_legacy_tables(notion: &FakeNotion) {
+            notion.add_database_with_schema(
+                TEST_PAGE,
+                "현재 보유",
+                &legacy_schema(application::SinkTable::CurrentHoldings, &ADDED_HOLDING),
+            );
+            notion.add_database_with_schema(
+                TEST_PAGE,
+                "보유 스냅샷",
+                &legacy_schema(application::SinkTable::HoldingSnapshots, &ADDED_HOLDING),
+            );
+            notion.add_database_with_schema(
+                TEST_PAGE,
+                SUMMARY,
+                &legacy_schema(application::SinkTable::AccountSummaries, &ADDED_SUMMARY),
+            );
+        }
+
+        fn column_patches(notion: &FakeNotion) -> usize {
+            notion
+                .requests()
+                .iter()
+                .filter(|seen| seen.verb == "PATCH" && seen.path.starts_with("/v1/data_sources/"))
+                .count()
+        }
+
+        fn assert_current_columns(notion: &FakeNotion) {
+            for (title, table) in [
+                ("현재 보유", application::SinkTable::CurrentHoldings),
+                ("보유 스냅샷", application::SinkTable::HoldingSnapshots),
+                (SUMMARY, application::SinkTable::AccountSummaries),
+            ] {
+                let schema = notion.database_schema(TEST_PAGE, title).expect("schema");
+                let names: Vec<&String> = schema.as_object().expect("object").keys().collect();
+                let mut expected: Vec<&str> = column_names(table);
+                expected.sort_unstable();
+                let mut found: Vec<&str> = names.iter().map(|name| name.as_str()).collect();
+                found.sort_unstable();
+                assert_eq!(found, expected, "{title}");
+            }
+        }
+
+        #[test]
+        fn notion_init_renames_cash_and_adds_columns_once() {
+            let setup = Setup::new("summary-columns", News::Clean);
+            add_legacy_tables(&setup.notion);
+            let first = setup.run_words(FULL_ENV, &["notion-init", "--target", "test"]);
+            assert_eq!(first.exit, CollectExit::Success, "{}", first.stderr);
+            assert_eq!(
+                first.stdout,
+                "노션 DB: 새로 만든 것 5개, 있던 것 3개\n노션 DB 열 이름 바꿈: 1개\n노션 DB 열 추가: 7개\n"
+            );
+            assert_current_columns(&setup.notion);
+            let patches = column_patches(&setup.notion);
+            assert_eq!(patches, 4);
+            let second = setup.run_words(FULL_ENV, &["notion-init", "--target", "test"]);
+            assert_eq!(second.exit, CollectExit::Success, "{}", second.stderr);
+            assert_eq!(second.stdout, "노션 DB: 새로 만든 것 0개, 있던 것 8개\n");
+            assert_eq!(column_patches(&setup.notion), patches);
+            assert_current_columns(&setup.notion);
+        }
+
+        #[test]
+        fn notion_load_from_renames_and_adds_columns_once_before_loading() {
+            let setup = Setup::new("summary-columns-load", News::Clean);
+            route_dollars(&setup, "5000000");
+            assert_eq!(setup.sync().exit, CollectExit::Success);
+            let legacy = FakeNotion::start(NOTION_TOKEN, &[DATA_PAGE, TEST_PAGE]).expect("notion");
+            add_legacy_tables(&legacy);
+            for title in ["거래 내역", "일별 시세", "공시", "뉴스", "실행 기록"] {
+                legacy.add_database(TEST_PAGE, title);
+            }
+            let platform = Platform {
+                notion_port: legacy.port(),
+                ..setup.platform()
+            };
+            let (first, first_out) = load_from(&platform, &setup.toss_dir());
+            assert_eq!(first, CollectExit::Success, "{first_out}");
+            assert_current_columns(&legacy);
+            let patches = column_patches(&legacy);
+            assert_eq!(patches, 4);
+            assert_eq!(
+                number(&only_summary(&legacy), CASH_PROPERTY),
+                json!(5_135_725.0_f64)
+            );
+            let (again, again_out) = load_from(&platform, &setup.toss_dir());
+            assert_eq!(again, CollectExit::Success, "{again_out}");
+            assert_eq!(column_patches(&legacy), patches);
+            assert_eq!(legacy.active_rows(TEST_PAGE, SUMMARY).len(), 1);
+        }
+
+        fn plain_column(name: &'static str) -> (String, Value) {
+            let kind = if name == KEY_PROPERTY {
+                json!({"title": {}})
+            } else {
+                json!({"rich_text": {}})
+            };
+            (String::from(name), kind)
+        }
+
+        fn summary_without_new_columns() -> Value {
+            let schema: Map<String, Value> = column_names(application::SinkTable::AccountSummaries)
+                .into_iter()
+                .filter(|name| !ADDED_SUMMARY.contains(name))
+                .map(plain_column)
+                .collect();
+            Value::Object(schema)
+        }
+
+        #[test]
+        fn a_column_add_failing_in_sync_preparation_fails_only_the_summary_table() {
+            let probe = Setup::new("add-probe", News::Clean);
+            probe.notion.add_database_with_schema(
+                TEST_PAGE,
+                SUMMARY,
+                &summary_without_new_columns(),
+            );
+            assert_eq!(probe.sync().exit, CollectExit::Success);
+            let number = probe
+                .notion
+                .requests()
+                .iter()
+                .position(|seen| seen.verb == "PATCH" && seen.path.starts_with("/v1/data_sources/"))
+                .expect("add")
+                .saturating_add(1);
+
+            let setup = Setup::new("add-fails", News::Clean);
+            setup.notion.add_database_with_schema(
+                TEST_PAGE,
+                SUMMARY,
+                &summary_without_new_columns(),
+            );
+            for attempt in 0..3 {
+                setup
+                    .notion
+                    .inject(number + attempt, testkit::FakeNotionFault::Status(503));
+            }
+            let outcome = setup.sync();
+            assert_eq!(
+                outcome.exit,
+                CollectExit::LoadPartiallyFailed,
+                "{}",
+                outcome.stdout
+            );
+            assert_eq!(setup.notion.active_rows(TEST_PAGE, SUMMARY).len(), 0);
+            assert_ne!(setup.row_counts()["현재 보유"], 0);
+            assert!(
+                outcome
+                    .stderr
+                    .contains("노션 DB '계좌 요약'에 새 열을 추가하지 못했습니다."),
+                "{}",
+                outcome.stderr
+            );
+
+            let again = setup.sync();
+            assert_eq!(again.exit, CollectExit::Success, "{}", again.stderr);
+            assert_eq!(setup.notion.active_rows(TEST_PAGE, SUMMARY).len(), 1);
+            let schema = setup
+                .notion
+                .database_schema(TEST_PAGE, SUMMARY)
+                .expect("schema");
+            for name in ADDED_SUMMARY {
+                assert!(schema.get(name).is_some(), "{name} {schema}");
+            }
+        }
+    }
 }
