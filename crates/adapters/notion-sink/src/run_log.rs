@@ -30,7 +30,7 @@ fn counts_line(counts: &TableCounts) -> String {
     )
 }
 
-pub(crate) fn run_row(run: &RunRecord) -> Result<Row, PropertyError> {
+pub(crate) fn run_row(run: &RunRecord, note: Option<&str>) -> Result<Row, PropertyError> {
     let at = rfc3339(run.at).ok_or(PropertyError::InvalidTime)?;
     let totals = run.report.totals();
     let detail = run
@@ -38,6 +38,7 @@ pub(crate) fn run_row(run: &RunRecord) -> Result<Row, PropertyError> {
         .tables
         .iter()
         .map(|row| format!("{}: {}", row.table, counts_line(&row.counts)))
+        .chain(note.map(String::from))
         .collect::<Vec<String>>()
         .join("\n");
     let key = format!("{at}|{}", run.target);

@@ -10,6 +10,7 @@ use crate::endpoint::{EndpointMode, NotionEndpoint};
 use crate::pace::RequestPacer;
 
 pub const NOTION_VERSION: &str = "2026-03-11";
+pub const VIEWS_NOTION_VERSION: &str = "2026-12-01";
 pub const RATE_LIMIT_RETRIES: u32 = 3;
 pub const SERVER_RETRIES: u32 = 2;
 const DEFAULT_RETRY_AFTER: Duration = Duration::from_secs(1);
@@ -57,6 +58,7 @@ pub(crate) enum Verb {
     Get,
     Post,
     Patch,
+    Delete,
 }
 
 impl Verb {
@@ -65,8 +67,32 @@ impl Verb {
             Self::Get => Method::GET,
             Self::Post => Method::POST,
             Self::Patch => Method::PATCH,
+            Self::Delete => Method::DELETE,
         }
     }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ApiVersion {
+    Pinned,
+    Views,
+}
+
+impl ApiVersion {
+    const fn header(self) -> &'static str {
+        match self {
+            Self::Pinned => NOTION_VERSION,
+            Self::Views => VIEWS_NOTION_VERSION,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+struct Call<'request> {
+    verb: Verb,
+    url: &'request Url,
+    body: Option<&'request Value>,
+    version: ApiVersion,
 }
 
 pub(crate) struct NotionHttp {
@@ -162,14 +188,14 @@ impl NotionHttp {
         })
     }
 
-    async fn attempt(&self, verb: Verb, url: &Url, body: Option<&Value>) -> Attempt {
+    async fn attempt(&self, call: Call<'_>) -> Attempt {
         self.pacer.acquire().await;
         let mut request = self
             .client
-            .request(verb.method(), url.clone())
+            .request(call.verb.method(), call.url.clone())
             .header(AUTHORIZATION, self.authorization.clone())
-            .header("Notion-Version", NOTION_VERSION);
-        if let Some(json) = body {
+            .header("Notion-Version", call.version.header());
+        if let Some(json) = call.body {
             request = request
                 .header(CONTENT_TYPE, "application/json")
                 .body(json.to_string());
@@ -200,20 +226,14 @@ impl NotionHttp {
             .map_err(|_error| SinkFailure::Rejected)
     }
 
-    async fn run(
-        &self,
-        verb: Verb,
-        url: &Url,
-        body: Option<&Value>,
-        mode: RetryMode,
-    ) -> Result<Value, CallError> {
+    async fn run(&self, call: Call<'_>, mode: RetryMode) -> Result<Value, CallError> {
         let mut retries = Retries {
             limited: 0,
             troubled: 0,
             mode,
         };
         loop {
-            match retries.step(self.attempt(verb, url, body).await) {
+            match retries.step(self.attempt(call).await) {
                 Step::Finish(result) => return result,
                 Step::Wait(span) => self.pacer.pause(span).await,
             }
@@ -226,15 +246,53 @@ impl NotionHttp {
         url: &Url,
         body: Option<&Value>,
     ) -> Result<Value, SinkFailure> {
-        self.run(verb, url, body, RetryMode::Repeat)
+        let call = Call {
+            verb,
+            url,
+            body,
+            version: ApiVersion::Pinned,
+        };
+        self.run(call, RetryMode::Repeat)
+            .await
+            .map_err(CallError::failure)
+    }
+
+    pub(crate) async fn call_views(
+        &self,
+        verb: Verb,
+        url: &Url,
+        body: Option<&Value>,
+    ) -> Result<Value, SinkFailure> {
+        let call = Call {
+            verb,
+            url,
+            body,
+            version: ApiVersion::Views,
+        };
+        self.run(call, RetryMode::Repeat)
             .await
             .map_err(CallError::failure)
     }
 
     pub(crate) async fn create(&self, path: &str, body: &Value) -> Result<Value, CallError> {
+        self.once(Verb::Post, path, body, ApiVersion::Pinned).await
+    }
+
+    pub(crate) async fn once(
+        &self,
+        verb: Verb,
+        path: &str,
+        body: &Value,
+        version: ApiVersion,
+    ) -> Result<Value, CallError> {
         let url = self.url(path).map_err(CallError::Definite)?;
-        self.run(Verb::Post, &url, Some(body), RetryMode::Once)
-            .await
+        let call = Call {
+            verb,
+            url: &url,
+            body: Some(body),
+            version,
+        };
+        self.run(call, RetryMode::Once).await
     }
 
     pub(crate) async fn back_off(&self, attempt: u32, wait: Option<Duration>) {

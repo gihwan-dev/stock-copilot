@@ -9,6 +9,8 @@ use application::{
     RunRecord, SinkFailure, SinkTable, SinkTarget, TableCounts, TableLoad,
 };
 
+use crate::dashboard::{PageMade, SummaryLines, ensure_page, refresh_summary};
+use crate::dashboard_views::{ViewCounts, ensure_views};
 use crate::endpoint::NotionEndpoint;
 use crate::http::{BuildError, NotionHttp, NotionToken};
 use crate::load::{Columns, all_failed, columns_after, load_table};
@@ -87,10 +89,32 @@ impl CheckedTables {
     }
 }
 
+#[derive(Debug, Default)]
+struct DashboardPages {
+    data: Option<String>,
+    test: Option<String>,
+}
+
+impl DashboardPages {
+    const fn of(&mut self, target: SinkTarget) -> &mut Option<String> {
+        match target {
+            SinkTarget::Data => &mut self.data,
+            SinkTarget::Test => &mut self.test,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DashboardPrepared {
+    pub page: Result<PageMade, SinkFailure>,
+    pub views: Result<ViewCounts, SinkFailure>,
+}
+
 pub struct NotionSink {
     http: NotionHttp,
     pages: NotionPages,
     checked: Mutex<CheckedTables>,
+    dashboards: Mutex<DashboardPages>,
 }
 
 impl fmt::Debug for NotionSink {
@@ -110,7 +134,63 @@ impl NotionSink {
             http: NotionHttp::new(endpoint, token, RequestPacer::new(clock))?,
             pages,
             checked: Mutex::new(CheckedTables::default()),
+            dashboards: Mutex::new(DashboardPages::default()),
         })
+    }
+
+    pub async fn prepare_dashboard(&self, target: SinkTarget) -> DashboardPrepared {
+        let parent = self.page(target);
+        match ensure_page(&self.http, parent).await {
+            Ok((page_id, made)) => {
+                let views = ensure_views(&self.http, parent, &page_id).await;
+                *self.dashboards.lock().await.of(target) = Some(page_id);
+                DashboardPrepared {
+                    page: Ok(made),
+                    views,
+                }
+            }
+            Err(failure) => DashboardPrepared {
+                page: Err(failure),
+                views: Err(failure),
+            },
+        }
+    }
+
+    pub async fn refresh_summary(
+        &self,
+        target: SinkTarget,
+        lines: &SummaryLines,
+    ) -> Result<(), SinkFailure> {
+        let page_id = self
+            .dashboards
+            .lock()
+            .await
+            .of(target)
+            .clone()
+            .ok_or(SinkFailure::TablesMissing)?;
+        refresh_summary(&self.http, &page_id, lines).await
+    }
+
+    pub async fn record_run_noted(
+        &self,
+        target: SinkTarget,
+        run: &RunRecord,
+        note: Option<&str>,
+    ) -> Result<RunLogged, SinkFailure> {
+        let row = run_row(run, note).map_err(|_error| SinkFailure::InvalidRecord)?;
+        let directory = directory(&self.http, self.page(target)).await?;
+        let database_id = directory
+            .get(&SinkTable::RunLog)
+            .ok_or(SinkFailure::TablesMissing)?;
+        let source = data_source(&self.http, database_id).await?;
+        let found = existing(&self.http, &source).await?;
+        let unique = deduplicate(&self.http, found, &mut TableCounts::default()).await;
+        if unique.contains_key(&row.key) {
+            return Ok(RunLogged);
+        }
+        create_row(&self.http, &source, &row)
+            .await
+            .map(|_page| RunLogged)
     }
 
     const fn page(&self, target: SinkTarget) -> &NotionPageId {
@@ -268,19 +348,6 @@ impl CollectSink for NotionSink {
         target: SinkTarget,
         run: &RunRecord,
     ) -> Result<RunLogged, SinkFailure> {
-        let row = run_row(run).map_err(|_error| SinkFailure::InvalidRecord)?;
-        let directory = directory(&self.http, self.page(target)).await?;
-        let database_id = directory
-            .get(&SinkTable::RunLog)
-            .ok_or(SinkFailure::TablesMissing)?;
-        let source = data_source(&self.http, database_id).await?;
-        let found = existing(&self.http, &source).await?;
-        let unique = deduplicate(&self.http, found, &mut TableCounts::default()).await;
-        if unique.contains_key(&row.key) {
-            return Ok(RunLogged);
-        }
-        create_row(&self.http, &source, &row)
-            .await
-            .map(|_page| RunLogged)
+        self.record_run_noted(target, run, None).await
     }
 }
