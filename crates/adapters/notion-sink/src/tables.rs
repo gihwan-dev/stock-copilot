@@ -1,10 +1,10 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use application::{RowCount, SinkFailure, SinkTable};
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 
 use crate::http::{CallError, NotionHttp, SERVER_RETRIES, Verb};
-use crate::schema::{renamed_columns, schema};
+use crate::schema::{added_columns, renamed_columns, schema};
 use crate::sink::NotionPageId;
 use crate::wire::{Pager, child_database_title, notion_id, results};
 
@@ -153,41 +153,96 @@ pub(crate) async fn create_table(
     }
 }
 
-pub(crate) async fn rename_columns(
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct Evolved {
+    pub(crate) renamed: RowCount,
+    pub(crate) added: RowCount,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum EvolveFailure {
+    Rename(SinkFailure),
+    Add(SinkFailure),
+}
+
+const fn evolving(table: SinkTable) -> Evolution {
+    if renamed_columns(table).is_empty() && added_columns(table).is_empty() {
+        Evolution::Settled
+    } else {
+        Evolution::Evolving
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Evolution {
+    Settled,
+    Evolving,
+}
+
+pub(crate) async fn evolve_columns(
     http: &NotionHttp,
     table: SinkTable,
     database_id: &str,
-) -> Result<RowCount, SinkFailure> {
-    if renamed_columns(table).is_empty() {
-        return Ok(RowCount::default());
+) -> Result<Evolved, EvolveFailure> {
+    match evolving(table) {
+        Evolution::Settled => return Ok(Evolved::default()),
+        Evolution::Evolving => {}
     }
-    let source = data_source(http, database_id).await?;
-    rename_in_source(http, table, &source).await
+    let source = data_source(http, database_id)
+        .await
+        .map_err(EvolveFailure::Rename)?;
+    evolve_in_source(http, table, &source).await
 }
 
-pub(crate) async fn rename_in_source(
+pub(crate) async fn evolve_in_source(
     http: &NotionHttp,
     table: SinkTable,
     source: &str,
-) -> Result<RowCount, SinkFailure> {
-    let columns = renamed_columns(table);
-    if columns.is_empty() {
-        return Ok(RowCount::default());
+) -> Result<Evolved, EvolveFailure> {
+    match evolving(table) {
+        Evolution::Settled => return Ok(Evolved::default()),
+        Evolution::Evolving => {}
     }
-    let url = http.url(&format!("/v1/data_sources/{source}"))?;
-    let found = http.call(Verb::Get, &url, None).await?;
-    let properties = found
+    let url = http
+        .url(&format!("/v1/data_sources/{source}"))
+        .map_err(EvolveFailure::Rename)?;
+    let found = http
+        .call(Verb::Get, &url, None)
+        .await
+        .map_err(EvolveFailure::Rename)?;
+    let mut names: BTreeSet<String> = found
         .get("properties")
         .and_then(Value::as_object)
-        .ok_or(SinkFailure::InvalidResponse)?;
-    let mut renamed = RowCount::default();
-    for (old, new) in columns {
-        if properties.contains_key(*new) || !properties.contains_key(*old) {
+        .ok_or(EvolveFailure::Rename(SinkFailure::InvalidResponse))?
+        .keys()
+        .cloned()
+        .collect();
+    let mut evolved = Evolved::default();
+    for (old, new) in renamed_columns(table) {
+        if names.contains(*new) || !names.contains(*old) {
             continue;
         }
         let body = json!({ "properties": { *old: { "name": new } } });
-        http.call(Verb::Patch, &url, Some(&body)).await?;
-        renamed = renamed.plus_one();
+        http.call(Verb::Patch, &url, Some(&body))
+            .await
+            .map_err(EvolveFailure::Rename)?;
+        names.remove(*old);
+        names.insert(String::from(*new));
+        evolved.renamed = evolved.renamed.plus_one();
     }
-    Ok(renamed)
+    let missing: Map<String, Value> = added_columns(table)
+        .iter()
+        .filter(|(name, _kind)| !names.contains(*name))
+        .map(|(name, kind)| (String::from(*name), kind.schema()))
+        .collect();
+    if missing.is_empty() {
+        return Ok(evolved);
+    }
+    let count = RowCount::new(missing.len());
+    let body = json!({ "properties": Value::Object(missing) });
+    http.call(Verb::Patch, &url, Some(&body))
+        .await
+        .map_err(EvolveFailure::Add)?;
+    evolved.added = count;
+    Ok(evolved)
 }

@@ -60,8 +60,8 @@ impl SinkTable {
     pub const fn write_mode(self) -> TableWriteMode {
         match self {
             Self::CurrentHoldings => TableWriteMode::Overwrite,
+            Self::AccountSummaries => TableWriteMode::UpdateByKey,
             Self::HoldingSnapshots
-            | Self::AccountSummaries
             | Self::Transactions
             | Self::Disclosures
             | Self::News
@@ -89,6 +89,7 @@ impl fmt::Display for SinkTable {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TableWriteMode {
     AppendOnly,
+    UpdateByKey,
     Overwrite,
 }
 
@@ -233,7 +234,9 @@ pub struct PreparedTables {
     pub created: RowCount,
     pub existing: RowCount,
     pub renamed: RowCount,
+    pub added: RowCount,
     pub unrenamed: BTreeMap<SinkTable, SinkFailure>,
+    pub unadded: BTreeMap<SinkTable, SinkFailure>,
     pub uncreated: BTreeMap<SinkTable, SinkFailure>,
 }
 

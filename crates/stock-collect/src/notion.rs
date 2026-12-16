@@ -77,9 +77,10 @@ pub(crate) struct Context {
     runtime: tokio::runtime::Runtime,
 }
 
-const FOLDER_FILES: [OutFile; 7] = [
+const FOLDER_FILES: [OutFile; 8] = [
     OutFile::CurrentHoldings,
     OutFile::HoldingSnapshot,
+    OutFile::AccountSummary,
     OutFile::Transaction,
     OutFile::TransactionCancel,
     OutFile::DailyPrice,
@@ -162,6 +163,9 @@ fn write_tables<Out: Write>(tables: &PreparedTables, out: &mut Out) -> std::io::
     if tables.renamed > RowCount::default() {
         writeln!(out, "노션 DB 열 이름 바꿈: {}개", tables.renamed)?;
     }
+    if tables.added > RowCount::default() {
+        writeln!(out, "노션 DB 열 추가: {}개", tables.added)?;
+    }
     Ok(())
 }
 
@@ -188,7 +192,15 @@ fn prepared_exit<Err: Write>(tables: &PreparedTables, err: &mut Err) -> CollectE
             ),
         );
     }
-    if tables.unrenamed.is_empty() && tables.uncreated.is_empty() {
+    for (table, failure) in &tables.unadded {
+        write_line(
+            err,
+            &format!(
+                "노션 DB '{table}'에 새 열을 추가하지 못했습니다. {failure} 다시 실행하면 마저 추가합니다."
+            ),
+        );
+    }
+    if tables.unrenamed.is_empty() && tables.unadded.is_empty() && tables.uncreated.is_empty() {
         CollectExit::Success
     } else {
         CollectExit::NotionFailed
@@ -355,7 +367,7 @@ impl Gathered {
                 continue;
             }
             match parse_line(line, index.saturating_add(1)) {
-                Ok(record) => match record_kind(&record).cmp(&Some(file)) {
+                Ok(record) => match record_kind(&record).cmp(&file) {
                     Ordering::Equal => self.records.push(record),
                     Ordering::Less | Ordering::Greater => self.unreadable(file, 1),
                 },
@@ -365,16 +377,16 @@ impl Gathered {
     }
 }
 
-const fn record_kind(record: &CollectRecord) -> Option<OutFile> {
+const fn record_kind(record: &CollectRecord) -> OutFile {
     match record {
-        CollectRecord::CurrentHoldings(_) => Some(OutFile::CurrentHoldings),
-        CollectRecord::HoldingSnapshot(_) => Some(OutFile::HoldingSnapshot),
-        CollectRecord::Transaction(_) => Some(OutFile::Transaction),
-        CollectRecord::TransactionCancel(_) => Some(OutFile::TransactionCancel),
-        CollectRecord::DailyPrice(_) => Some(OutFile::DailyPrice),
-        CollectRecord::Disclosure(_) => Some(OutFile::Disclosure),
-        CollectRecord::News(_) => Some(OutFile::News),
-        CollectRecord::AccountSummary(_) => None,
+        CollectRecord::CurrentHoldings(_) => OutFile::CurrentHoldings,
+        CollectRecord::HoldingSnapshot(_) => OutFile::HoldingSnapshot,
+        CollectRecord::Transaction(_) => OutFile::Transaction,
+        CollectRecord::TransactionCancel(_) => OutFile::TransactionCancel,
+        CollectRecord::DailyPrice(_) => OutFile::DailyPrice,
+        CollectRecord::Disclosure(_) => OutFile::Disclosure,
+        CollectRecord::News(_) => OutFile::News,
+        CollectRecord::AccountSummary(_) => OutFile::AccountSummary,
     }
 }
 
@@ -436,6 +448,7 @@ const fn loaded_table(file: OutFile) -> Option<SinkTable> {
     match file {
         OutFile::CurrentHoldings => Some(SinkTable::CurrentHoldings),
         OutFile::HoldingSnapshot => Some(SinkTable::HoldingSnapshots),
+        OutFile::AccountSummary => Some(SinkTable::AccountSummaries),
         OutFile::Transaction | OutFile::TransactionCancel => Some(SinkTable::Transactions),
         OutFile::DailyPrice => Some(SinkTable::DailyPrices),
         OutFile::Disclosure => Some(SinkTable::Disclosures),

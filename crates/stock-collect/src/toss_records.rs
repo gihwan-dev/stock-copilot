@@ -29,6 +29,7 @@ pub(crate) enum OutFile {
     CurrentHoldings,
     HoldingSnapshot,
     Account,
+    AccountSummary,
     Transaction,
     TransactionCancel,
     DailyPrice,
@@ -58,6 +59,7 @@ impl OutFile {
             Self::CurrentHoldings => "current_holdings.jsonl",
             Self::HoldingSnapshot => "holding_snapshot.jsonl",
             Self::Account => "account.jsonl",
+            Self::AccountSummary => "account_summary.jsonl",
             Self::Transaction => "transaction.jsonl",
             Self::TransactionCancel => "transaction_cancelled.jsonl",
             Self::DailyPrice => "daily_price.jsonl",
@@ -79,7 +81,7 @@ impl OutFile {
             | Self::Disclosure
             | Self::News
             | Self::MacroObservation => WriteMode::Append,
-            Self::MarketCalendar => WriteMode::Upsert,
+            Self::MarketCalendar | Self::AccountSummary => WriteMode::Upsert,
         }
     }
 
@@ -87,6 +89,7 @@ impl OutFile {
         match self {
             Self::CurrentHoldings
             | Self::HoldingSnapshot
+            | Self::AccountSummary
             | Self::Transaction
             | Self::TransactionCancel
             | Self::DailyPrice
@@ -103,6 +106,7 @@ impl OutFile {
             Self::CurrentHoldings => "current_holdings",
             Self::HoldingSnapshot => "holding_snapshot",
             Self::Account => "toss_account",
+            Self::AccountSummary => "account_summary",
             Self::Transaction => "transaction",
             Self::TransactionCancel => "transaction_cancel",
             Self::DailyPrice => "daily_price",
@@ -115,7 +119,7 @@ impl OutFile {
     }
 }
 
-const HOLDING_FIELDS: [&str; 11] = [
+const HOLDING_FIELDS: [&str; 16] = [
     "kind",
     "account",
     "symbol",
@@ -124,9 +128,34 @@ const HOLDING_FIELDS: [&str; 11] = [
     "average_price",
     "current_price",
     "market_value_krw",
+    "cost_krw",
     "pnl_krw",
+    "return_rate",
+    "weight",
+    "sector",
+    "concentration",
     "as_of",
     "date",
+];
+const SUMMARY_FIELDS: [&str; 18] = [
+    "kind",
+    "date",
+    "account",
+    "total_market_value_krw",
+    "cash_krw",
+    "total_assets_krw",
+    "unrealized_pnl_krw",
+    "realized_pnl_krw",
+    "return_rate",
+    "max_holding_weight",
+    "top3_weight",
+    "max_sector_weight",
+    "hhi",
+    "effective_holdings",
+    "concentration",
+    "fx_rate",
+    "fx_as_of",
+    "daily_pnl_krw",
 ];
 const ACCOUNT_FIELDS: [&str; 3] = ["kind", "as_of", "account"];
 const ACCOUNT_AMOUNT_PREFIXES: [&str; 5] = [
@@ -203,6 +232,7 @@ fn listed_shape(file: OutFile, field: &str) -> Shape {
             }
             &ACCOUNT_FIELDS
         }
+        OutFile::AccountSummary => &SUMMARY_FIELDS,
         OutFile::Transaction => &TRADE_FIELDS,
         OutFile::TransactionCancel => &CANCEL_FIELDS,
         OutFile::DailyPrice => &PRICE_FIELDS,
@@ -247,6 +277,7 @@ pub(crate) fn key_of(file: OutFile, value: &Value) -> Option<String> {
     }
     match file {
         OutFile::CurrentHoldings | OutFile::Account => joined(&[text(value, "account")]),
+        OutFile::AccountSummary => joined(&[text(value, "date"), text(value, "account")]),
         OutFile::HoldingSnapshot => {
             let holding = value.get("holding")?;
             joined(&[
@@ -435,7 +466,18 @@ pub(crate) fn held(holding: &Holding) -> Option<HeldInstrument> {
     })
 }
 
-pub(crate) fn holding_line(holding: &Holding) -> Option<Value> {
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct HoldingFigures {
+    pub(crate) market_value_krw: Option<String>,
+    pub(crate) cost_krw: Option<String>,
+    pub(crate) pnl_krw: Option<String>,
+    pub(crate) return_rate: Option<String>,
+    pub(crate) weight: Option<String>,
+    pub(crate) sector: Option<String>,
+    pub(crate) concentration: Option<String>,
+}
+
+pub(crate) fn holding_line(holding: &Holding, figures: &HoldingFigures) -> Option<Value> {
     let instrument = held(holding)?;
     let current = holding.current_price()?.as_money();
     let mut line = Map::new();
@@ -451,17 +493,69 @@ pub(crate) fn holding_line(holding: &Holding) -> Option<Value> {
         Value::from(money(holding.acquisition_price().money())),
     );
     line.insert("current_price".to_owned(), Value::from(money(current)));
-    match (holding.currency(), holding.reported()) {
-        (Currency::Krw, Some(reported)) => {
-            line.insert(
-                "market_value_krw".to_owned(),
-                Value::from(money(reported.valuation())),
-            );
-            line.insert("pnl_krw".to_owned(), Value::from(money(reported.profit())));
+    for (field, value) in [
+        ("sector", &figures.sector),
+        ("market_value_krw", &figures.market_value_krw),
+        ("cost_krw", &figures.cost_krw),
+        ("pnl_krw", &figures.pnl_krw),
+        ("return_rate", &figures.return_rate),
+        ("weight", &figures.weight),
+        ("concentration", &figures.concentration),
+    ] {
+        if let Some(found) = value {
+            line.insert(field.to_owned(), Value::from(found.as_str()));
         }
-        (Currency::Krw, None) | (Currency::Usd, _) => {}
     }
     Some(Value::Object(line))
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct SummaryFigures {
+    pub(crate) total_market_value_krw: Option<String>,
+    pub(crate) cash_krw: Option<String>,
+    pub(crate) total_assets_krw: Option<String>,
+    pub(crate) unrealized_pnl_krw: Option<String>,
+    pub(crate) return_rate: Option<String>,
+    pub(crate) max_holding_weight: Option<String>,
+    pub(crate) top3_weight: Option<String>,
+    pub(crate) max_sector_weight: Option<String>,
+    pub(crate) hhi: Option<String>,
+    pub(crate) effective_holdings: Option<String>,
+    pub(crate) concentration: Option<String>,
+    pub(crate) fx_rate: Option<String>,
+    pub(crate) fx_as_of: Option<String>,
+    pub(crate) daily_pnl_krw: Option<String>,
+}
+
+pub(crate) fn summary_record(date: &str, account: &str, figures: &SummaryFigures) -> Value {
+    let mut line = Map::new();
+    line.insert(
+        "kind".to_owned(),
+        Value::from(OutFile::AccountSummary.kind()),
+    );
+    line.insert("date".to_owned(), Value::from(date));
+    line.insert("account".to_owned(), Value::from(account));
+    for (field, value) in [
+        ("total_market_value_krw", &figures.total_market_value_krw),
+        ("cash_krw", &figures.cash_krw),
+        ("total_assets_krw", &figures.total_assets_krw),
+        ("unrealized_pnl_krw", &figures.unrealized_pnl_krw),
+        ("return_rate", &figures.return_rate),
+        ("max_holding_weight", &figures.max_holding_weight),
+        ("top3_weight", &figures.top3_weight),
+        ("max_sector_weight", &figures.max_sector_weight),
+        ("hhi", &figures.hhi),
+        ("effective_holdings", &figures.effective_holdings),
+        ("concentration", &figures.concentration),
+        ("fx_rate", &figures.fx_rate),
+        ("fx_as_of", &figures.fx_as_of),
+        ("daily_pnl_krw", &figures.daily_pnl_krw),
+    ] {
+        if let Some(found) = value {
+            line.insert(field.to_owned(), Value::from(found.as_str()));
+        }
+    }
+    Value::Object(line)
 }
 
 pub(crate) fn snapshot_record(date: &str, account: &str, holding: &Value) -> Value {

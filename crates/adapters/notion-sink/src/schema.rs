@@ -7,8 +7,10 @@ pub const KEY_PROPERTY: &str = "키";
 pub const TRADE_TIME_PROPERTY: &str = "결제 처리 시각";
 pub const LEGACY_TRADE_TIME_PROPERTY: &str = "체결 시각";
 pub(crate) const ACCOUNT_PROPERTY: &str = "계좌";
+pub const CASH_PROPERTY: &str = "주문 가능 현금(원)";
+pub const LEGACY_CASH_PROPERTY: &str = "예수금(원)";
 
-const HOLDING_COLUMNS: [(&str, PropertyKind); 14] = [
+const HOLDING_COLUMNS: [(&str, PropertyKind); 16] = [
     (KEY_PROPERTY, Title),
     (ACCOUNT_PROPERTY, Select),
     ("종목명", RichText),
@@ -23,14 +25,18 @@ const HOLDING_COLUMNS: [(&str, PropertyKind); 14] = [
     ("원화 손익", Won),
     ("손익률(%)", Number),
     ("비중(%)", Number),
+    ("종목", Select),
+    ("쏠림", Select),
 ];
 
-const SUMMARY_COLUMNS: [(&str, PropertyKind); 15] = [
+const HOLDING_ADDED: [(&str, PropertyKind); 2] = [("종목", Select), ("쏠림", Select)];
+
+const SUMMARY_COLUMNS: [(&str, PropertyKind); 18] = [
     (KEY_PROPERTY, Title),
     ("날짜", Date),
     (ACCOUNT_PROPERTY, Select),
     ("총평가금액(원)", Won),
-    ("예수금(원)", Won),
+    (CASH_PROPERTY, Won),
     ("총자산(원)", Won),
     ("평가 손익(원)", Won),
     ("실현 손익(원)", Won),
@@ -41,6 +47,15 @@ const SUMMARY_COLUMNS: [(&str, PropertyKind); 15] = [
     ("HHI", Number),
     ("실효 종목 수", Number),
     ("쏠림 상태", Select),
+    ("환율", Number),
+    ("환율 기준 시각", Date),
+    ("오늘 손익(원)", Won),
+];
+
+const SUMMARY_ADDED: [(&str, PropertyKind); 3] = [
+    ("환율", Number),
+    ("환율 기준 시각", Date),
+    ("오늘 손익(원)", Won),
 ];
 
 const TRANSACTION_COLUMNS: [(&str, PropertyKind); 13] = [
@@ -132,9 +147,21 @@ pub(crate) fn columns(table: SinkTable) -> Vec<(&'static str, PropertyKind)> {
 pub(crate) const fn renamed_columns(table: SinkTable) -> &'static [(&'static str, &'static str)] {
     match table {
         SinkTable::Transactions => &[(LEGACY_TRADE_TIME_PROPERTY, TRADE_TIME_PROPERTY)],
+        SinkTable::AccountSummaries => &[(LEGACY_CASH_PROPERTY, CASH_PROPERTY)],
         SinkTable::CurrentHoldings
         | SinkTable::HoldingSnapshots
-        | SinkTable::AccountSummaries
+        | SinkTable::Disclosures
+        | SinkTable::News
+        | SinkTable::DailyPrices
+        | SinkTable::RunLog => &[],
+    }
+}
+
+pub(crate) const fn added_columns(table: SinkTable) -> &'static [(&'static str, PropertyKind)] {
+    match table {
+        SinkTable::CurrentHoldings | SinkTable::HoldingSnapshots => &HOLDING_ADDED,
+        SinkTable::AccountSummaries => &SUMMARY_ADDED,
+        SinkTable::Transactions
         | SinkTable::Disclosures
         | SinkTable::News
         | SinkTable::DailyPrices

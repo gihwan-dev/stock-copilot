@@ -86,6 +86,10 @@ pub(crate) fn date(text: &str) -> Value {
     json!({ "date": { "start": text } })
 }
 
+pub(crate) fn empty_date() -> Value {
+    json!({ "date": null })
+}
+
 pub(crate) fn url(text: &str) -> Value {
     json!({ "url": text })
 }

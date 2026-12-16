@@ -430,7 +430,10 @@ impl FakeState {
         let mut next = schema.as_object().cloned()?;
         let mut moves = Vec::new();
         for (target, change) in changes {
-            let new_name = change.get("name").and_then(Value::as_str)?;
+            let Some(new_name) = change.get("name").and_then(Value::as_str) else {
+                let _kept = next.entry(target.clone()).or_insert_with(|| change.clone());
+                continue;
+            };
             let old_name = next
                 .iter()
                 .find(|(name, config)| {
@@ -462,6 +465,9 @@ impl FakeState {
         let Some(current) = self.databases.get(index) else {
             return Reply::error(404, "object_not_found");
         };
+        if current.schema.is_null() {
+            return Reply::ok(Self::data_source_json(current));
+        }
         let Some((schema, moves)) = Self::renamed_schema(&current.schema, changes) else {
             return Reply::error(400, "validation_error");
         };

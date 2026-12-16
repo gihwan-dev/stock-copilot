@@ -15,7 +15,7 @@ use crate::load::{Columns, all_failed, load_table};
 use crate::pace::{PaceClock, RequestPacer};
 use crate::pages::{create_row, deduplicate, existing};
 use crate::run_log::run_row;
-use crate::tables::{create_table, data_source, directory, rename_columns};
+use crate::tables::{EvolveFailure, Evolved, create_table, data_source, directory, evolve_columns};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NotionPageId(String);
@@ -134,7 +134,7 @@ impl NotionSink {
 
 enum Step {
     Created(Result<(), SinkFailure>),
-    Renamed(Result<RowCount, SinkFailure>),
+    Evolved(Result<Evolved, EvolveFailure>),
 }
 
 impl CollectSink for NotionSink {
@@ -143,12 +143,14 @@ impl CollectSink for NotionSink {
         let directory = directory(&self.http, page).await?;
         let mut created = RowCount::default();
         let mut renamed = RowCount::default();
+        let mut added = RowCount::default();
         let mut unrenamed = BTreeMap::new();
+        let mut unadded = BTreeMap::new();
         let mut uncreated = BTreeMap::new();
         for table in SinkTable::ALL {
             let step = match directory.get(&table) {
                 Some(database_id) => {
-                    Step::Renamed(rename_columns(&self.http, table, database_id).await)
+                    Step::Evolved(evolve_columns(&self.http, table, database_id).await)
                 }
                 None => Step::Created(create_table(&self.http, page, table).await),
             };
@@ -157,16 +159,21 @@ impl CollectSink for NotionSink {
                     created = created.plus_one();
                     Columns::Checked
                 }
-                Step::Renamed(Ok(count)) => {
-                    renamed = renamed.plus(count);
+                Step::Evolved(Ok(count)) => {
+                    renamed = renamed.plus(count.renamed);
+                    added = added.plus(count.added);
                     Columns::Checked
                 }
                 Step::Created(Err(failure)) => {
                     uncreated.insert(table, failure);
                     Columns::Uncreated
                 }
-                Step::Renamed(Err(failure)) => {
+                Step::Evolved(Err(EvolveFailure::Rename(failure))) => {
                     unrenamed.insert(table, failure);
+                    Columns::Unrenamed
+                }
+                Step::Evolved(Err(EvolveFailure::Add(failure))) => {
+                    unadded.insert(table, failure);
                     Columns::Unrenamed
                 }
             };
@@ -176,7 +183,9 @@ impl CollectSink for NotionSink {
             created,
             existing: RowCount::new(directory.len()),
             renamed,
+            added,
             unrenamed,
+            unadded,
             uncreated,
         })
     }

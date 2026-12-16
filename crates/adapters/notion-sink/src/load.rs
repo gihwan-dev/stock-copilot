@@ -13,7 +13,7 @@ use crate::rows::{
     Row, current_holding_row, disclosure_row, holding_key, news_row, price_row, snapshot_row,
     summary_row, trade_key, transaction_row,
 };
-use crate::tables::{data_source, rename_in_source};
+use crate::tables::{EvolveFailure, data_source, evolve_in_source};
 use crate::wire::ExistingRow;
 
 pub(crate) fn record_rows(record: &CollectRecord) -> Vec<Result<Row, PropertyError>> {
@@ -129,6 +129,23 @@ async fn upsert(
         }
         Err(_failure) => add_failed(counts),
     }
+}
+
+async fn update_by_key(
+    http: &NotionHttp,
+    source: &str,
+    existing: Existing,
+    records: &[&CollectRecord],
+) -> TableCounts {
+    let mut counts = TableCounts::default();
+    let mut pages = existing;
+    for built in records.iter().flat_map(|record| record_rows(record)) {
+        match built {
+            Ok(row) => upsert(http, source, &mut pages, row, &mut counts).await,
+            Err(_error) => add_failed(&mut counts),
+        }
+    }
+    counts
 }
 
 async fn archive(http: &NotionHttp, page_ids: Vec<String>, counts: &mut TableCounts) {
@@ -258,6 +275,7 @@ async fn fill(
             let added = append(http, source, &unique, records).await;
             added.plus(withdraw(http, &unique, records).await)
         }
+        TableWriteMode::UpdateByKey => update_by_key(http, source, unique, records).await,
         TableWriteMode::Overwrite => {
             let holdings = split_holdings(records, &mut counts);
             overwrite(http, source, unique, &holdings).await
@@ -288,7 +306,11 @@ async fn opened(
     let source = data_source(http, database_id).await?;
     match rename {
         Rename::Ask => {
-            let _renamed = rename_in_source(http, table, &source).await?;
+            let _evolved = evolve_in_source(http, table, &source)
+                .await
+                .map_err(|failure| match failure {
+                    EvolveFailure::Rename(cause) | EvolveFailure::Add(cause) => cause,
+                })?;
         }
         Rename::Skip => {}
     }
