@@ -16,8 +16,8 @@ mod tables;
 mod wire;
 
 pub use dashboard::{
-    DASHBOARD_TITLE, MAX_SUMMARY_LINE_CHARS, MAX_SUMMARY_LINES, PageMade, SummaryLines,
-    SummaryLinesError,
+    DASHBOARD_TITLE, MAX_SUMMARY_LINE_CHARS, MAX_SUMMARY_LINES, PageMade, SUMMARY_MARK,
+    SummaryLines, SummaryLinesError,
 };
 pub use dashboard_views::{VIEW_NAMES, ViewCounts};
 pub use endpoint::{EndpointError, NotionEndpoint};

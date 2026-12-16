@@ -8,6 +8,7 @@ use crate::wire::{Pager, notion_id, results};
 pub const DASHBOARD_TITLE: &str = "계좌 대시보드";
 pub const MAX_SUMMARY_LINES: usize = 100;
 pub const MAX_SUMMARY_LINE_CHARS: usize = 1999;
+pub const SUMMARY_MARK: &str = "마지막 동기화 ";
 const PLACEHOLDER: &str =
     "아직 동기화하지 않았습니다. `stock-collect sync`를 실행하면 계좌 요약이 여기에 적힙니다.";
 
@@ -23,14 +24,18 @@ pub struct SummaryLines(Vec<String>);
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SummaryLinesError {
     Empty,
+    Unmarked,
     TooMany,
     TooLong,
 }
 
 impl SummaryLines {
     pub fn try_new(lines: Vec<String>) -> Result<Self, SummaryLinesError> {
-        if lines.is_empty() {
+        let Some(first) = lines.first() else {
             return Err(SummaryLinesError::Empty);
+        };
+        if !first.starts_with(SUMMARY_MARK) {
+            return Err(SummaryLinesError::Unmarked);
         }
         if lines.len() > MAX_SUMMARY_LINES {
             return Err(SummaryLinesError::TooMany);
@@ -162,11 +167,33 @@ pub(crate) async fn ensure_page(
     }
 }
 
-async fn first_callout(http: &NotionHttp, page_id: &str) -> Result<Option<String>, SinkFailure> {
+fn first_line(block: &Value) -> String {
+    let text: String = block
+        .pointer("/callout/rich_text")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|item| {
+            item.get("plain_text")
+                .or_else(|| item.pointer("/text/content"))
+                .and_then(Value::as_str)
+        })
+        .collect();
+    text.split('\n')
+        .next()
+        .map_or_else(String::new, String::from)
+}
+
+fn ours(block: &Value) -> bool {
+    let line = first_line(block);
+    block_kind(block) == Some("callout") && (line.starts_with(SUMMARY_MARK) || line == PLACEHOLDER)
+}
+
+async fn summary_callout(http: &NotionHttp, page_id: &str) -> Result<Option<String>, SinkFailure> {
     children(http, page_id)
         .await?
         .iter()
-        .find(|block| block_kind(block) == Some("callout"))
+        .find(|block| ours(block))
         .map(|block| notion_id(block, "/id"))
         .transpose()
 }
@@ -180,7 +207,7 @@ pub(crate) async fn refresh_summary(
     let appended = json!({ "children": [callout(lines.as_lines())] });
     let mut attempt: u32 = 0;
     loop {
-        if let Some(block_id) = first_callout(http, page_id).await? {
+        if let Some(block_id) = summary_callout(http, page_id).await? {
             let url = http.url(&format!("/v1/blocks/{block_id}"))?;
             return http
                 .call(Verb::Patch, &url, Some(&update))
@@ -203,5 +230,60 @@ pub(crate) async fn refresh_summary(
         if attempt > SERVER_RETRIES {
             return Err(failure);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::{PLACEHOLDER, SummaryLines, SummaryLinesError, callout, ours};
+
+    #[test]
+    fn only_callouts_opening_with_the_mark_or_the_first_notice_are_ours() {
+        let mut mine = callout(&[
+            String::from("마지막 동기화 2026-12-16 22:01 (KST)"),
+            String::from("계좌 1"),
+        ]);
+        assert!(ours(&mine));
+        assert!(ours(&callout(&[String::from(PLACEHOLDER)])));
+        assert!(!ours(&callout(&[
+            String::from("내 메모"),
+            String::from("마지막 동기화 ")
+        ])));
+        assert!(!ours(&callout(&[String::from(" 마지막 동기화 2026")])));
+        if let Some(fields) = mine.as_object_mut() {
+            fields.insert(String::from("type"), json!("quote"));
+        }
+        assert!(!ours(&mine));
+        let shown = json!({ "type": "callout", "callout": { "rich_text": [
+            { "plain_text": "마지막 동기화 2026", "text": { "content": "다른 글" } }
+        ] } });
+        assert!(ours(&shown));
+    }
+
+    #[test]
+    fn summary_lines_must_open_with_the_mark_and_fit_the_block() {
+        assert_eq!(
+            SummaryLines::try_new(Vec::new()),
+            Err(SummaryLinesError::Empty)
+        );
+        assert_eq!(
+            SummaryLines::try_new(vec![String::from("계좌 1")]),
+            Err(SummaryLinesError::Unmarked)
+        );
+        let mark = String::from("마지막 동기화 2026-12-16 22:01 (KST)");
+        assert_eq!(
+            SummaryLines::try_new(vec![mark.clone()]).map(|lines| lines.as_lines().to_vec()),
+            Ok(vec![mark.clone()])
+        );
+        assert_eq!(
+            SummaryLines::try_new(vec![mark.clone(); 101]),
+            Err(SummaryLinesError::TooMany)
+        );
+        assert_eq!(
+            SummaryLines::try_new(vec![mark, "가".repeat(2000)]),
+            Err(SummaryLinesError::TooLong)
+        );
     }
 }

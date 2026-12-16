@@ -5,7 +5,10 @@ use domain::{
     CalendarDate, CalendarYear, DayNumber, MonthNumber, Nanosecond, OffsetSeconds, SpanSeconds,
     TimeSpan,
 };
-use notion_sink::{DashboardPrepared, PageMade, SummaryLines, ViewCounts, label_shape};
+use notion_sink::{
+    DashboardPrepared, PageMade, SUMMARY_MARK, SummaryLines, SummaryLinesError, ViewCounts,
+    label_shape,
+};
 
 use crate::account_guard::{AccountNumbers, Mention, Origin, Shape, guard_shape};
 use crate::toss::Failure;
@@ -23,6 +26,7 @@ pub(crate) type AccountStates = BTreeMap<String, AccountState>;
 pub(crate) enum Held {
     AccountMatch,
     Unshaped,
+    TooLarge,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -285,7 +289,7 @@ fn lines(records: &[CollectRecord], states: &AccountStates, synced: &str) -> Vec
     let labels: BTreeSet<&String> = states.keys().chain(summaries.keys()).collect();
     let mut found = vec![
         Line::default()
-            .free("마지막 동기화 ")
+            .free(SUMMARY_MARK)
             .structured(synced)
             .free(" (KST)"),
     ];
@@ -316,7 +320,14 @@ pub(crate) fn summary_lines(
         Mention::Found => return Err(Held::AccountMatch),
         Mention::Clear => {}
     }
-    SummaryLines::try_new(built.iter().map(Line::text).collect()).map_err(|_error| Held::Unshaped)
+    SummaryLines::try_new(built.iter().map(Line::text).collect()).map_err(held)
+}
+
+const fn held(error: SummaryLinesError) -> Held {
+    match error {
+        SummaryLinesError::Empty | SummaryLinesError::Unmarked => Held::Unshaped,
+        SummaryLinesError::TooMany | SummaryLinesError::TooLong => Held::TooLarge,
+    }
 }
 
 fn views_text(views: &Result<ViewCounts, SinkFailure>) -> String {
@@ -334,6 +345,7 @@ const fn block_text(block: BlockResult) -> &'static str {
         BlockResult::Refreshed => "요약 블록 갱신",
         BlockResult::Held(Held::AccountMatch) => "요약 블록 보내지 않음(계좌번호 일치)",
         BlockResult::Held(Held::Unshaped) => "요약 블록 만들지 못함",
+        BlockResult::Held(Held::TooLarge) => "요약 블록 보내지 않음(너무 김)",
         BlockResult::Failed(_) => "요약 블록 갱신 못 함",
         BlockResult::Unprepared => "페이지 준비 못 함",
     }
@@ -386,6 +398,9 @@ pub(crate) fn block_message(block: BlockResult) -> Option<String> {
         BlockResult::Held(Held::Unshaped) => Some(String::from(
             "대시보드 요약 블록을 만들지 못했습니다. 노션에 있는 요약은 그대로 둡니다.",
         )),
+        BlockResult::Held(Held::TooLarge) => Some(String::from(
+            "대시보드 요약이 노션 블록 하나에 담기에 너무 깁니다(줄 수나 줄 길이). 노션에 있는 요약은 그대로 둡니다.",
+        )),
         BlockResult::Failed(failure) => Some(format!(
             "대시보드 요약 블록을 고치지 못했습니다. {failure} 다시 실행하면 마저 고칩니다."
         )),
@@ -411,6 +426,7 @@ mod tests {
     use application::CollectRecord;
 
     use super::{AccountState, AccountStates, Held, kst_minute, summary_lines, two_places};
+    use super::{BlockResult, block_message};
     use crate::account_guard::AccountNumbers;
     use crate::records::parse_line;
     use crate::toss::Failure;
@@ -512,6 +528,23 @@ mod tests {
         assert_eq!(
             summary_lines(&records, &fresh, "2026-03-26 16:05", Some(&guard())).map(|_lines| ()),
             Err(Held::Unshaped)
+        );
+    }
+
+    #[test]
+    fn too_many_accounts_for_one_block_are_held_as_too_large() {
+        let crowded: AccountStates = (1_u32..=120_u32)
+            .map(|index| (format!("계좌 {index}"), AccountState::Fresh))
+            .collect();
+        assert_eq!(
+            summary_lines(&[], &crowded, SYNCED, Some(&guard())).map(|_lines| ()),
+            Err(Held::TooLarge)
+        );
+        assert_eq!(
+            block_message(BlockResult::Held(Held::TooLarge)),
+            Some(String::from(
+                "대시보드 요약이 노션 블록 하나에 담기에 너무 깁니다(줄 수나 줄 길이). 노션에 있는 요약은 그대로 둡니다."
+            ))
         );
     }
 
