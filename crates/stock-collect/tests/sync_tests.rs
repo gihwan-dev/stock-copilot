@@ -12,9 +12,10 @@ mod tests {
     use application::SecretValue;
     use broker_toss::{RequestWait, TossEndpoint};
     use domain::{Nanosecond, OffsetSeconds, Timestamp, UnixSeconds};
+    use notion_sink::column_schema;
     use notion_sink::{
-        LEGACY_TRADE_TIME_PROPERTY, NotionEndpoint, PaceClock, TRADE_TIME_PROPERTY, column_names,
-        column_schema,
+        KEY_PROPERTY, LEGACY_TRADE_TIME_PROPERTY, NotionEndpoint, PaceClock, TRADE_TIME_PROPERTY,
+        column_names,
     };
     use serde_json::{Map, Value, json};
     use sources::{SourceEndpoint, SourceWait};
@@ -1580,6 +1581,7 @@ mod tests {
                     LEGACY_TRADE_TIME_PROPERTY,
                     json!({"id": "fk%5EY", "date": {}}),
                 ),
+                KEY_PROPERTY => (name, json!({"title": {}})),
                 _ => (name, transaction_kind(name)),
             };
             schema.insert(String::from(shown), kind);
@@ -1874,6 +1876,7 @@ mod tests {
         for name in column_names(application::SinkTable::Transactions) {
             let (shown, kind) = match name {
                 TRADE_TIME_PROPERTY => (LEGACY_TRADE_TIME_PROPERTY, json!({"date": {}})),
+                KEY_PROPERTY => (name, json!({"title": {}})),
                 _ => (name, transaction_kind(name)),
             };
             schema.insert(String::from(shown), kind);

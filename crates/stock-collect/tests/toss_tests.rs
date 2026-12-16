@@ -2077,7 +2077,7 @@ mod tests {
         );
     }
 
-    mod summary {
+    mod account_summary_cases {
         use std::future::Future;
         use std::sync::Arc;
 

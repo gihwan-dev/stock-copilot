@@ -10,10 +10,11 @@ mod tests {
         DisclosureItem, LoadReport, MarketCode, RecordInstant, RecordText, RecordUrl, RowCount,
         SecretValue, SinkTable, SinkTarget, TableCounts, TradeCancel, TradeExecution, TradeSide,
     };
+    use notion_sink::column_schema;
     use notion_sink::{
         KEY_PROPERTY, LEGACY_TRADE_TIME_PROPERTY, NotionEndpoint, NotionPageId, NotionPages,
         NotionSink, NotionToken, OutgoingText, PaceClock, TRADE_TIME_PROPERTY, TextShape,
-        code_shape, column_names, column_schema, label_shape, outgoing_texts,
+        code_shape, column_names, label_shape, outgoing_texts,
     };
     use serde_json::{Map, Value, json};
     use testkit::{FakeNotion, FakeNotionFault, FakeNotionRequest, FakeTrash};
