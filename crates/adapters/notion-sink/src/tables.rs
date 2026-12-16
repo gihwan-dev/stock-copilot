@@ -200,11 +200,19 @@ fn checked_names(table: SinkTable, found: &Value) -> Result<BTreeSet<String>, Si
         .get("properties")
         .and_then(Value::as_object)
         .ok_or(SinkFailure::InvalidResponse)?;
-    let mistyped = column_kinds(table).into_iter().any(|(name, kind)| {
-        properties.get(name).is_some_and(|property| {
-            property.get("type").and_then(Value::as_str) != Some(kind.type_name())
+    let mistyped = column_kinds(table)
+        .into_iter()
+        .filter(|(name, _kind)| {
+            renamed_columns(table)
+                .iter()
+                .find(|(old, _new)| old == name)
+                .is_none_or(|(_old, new)| !properties.contains_key(*new))
         })
-    });
+        .any(|(name, kind)| {
+            properties.get(name).is_some_and(|property| {
+                property.get("type").and_then(Value::as_str) != Some(kind.type_name())
+            })
+        });
     if mistyped {
         return Err(SinkFailure::ColumnTypeMismatch);
     }

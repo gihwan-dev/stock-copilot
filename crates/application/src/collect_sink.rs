@@ -327,12 +327,19 @@ pub trait CollectSink: Send + Sync {
         target: SinkTarget,
         run: &RunRecord,
     ) -> impl Future<Output = Result<RunLogged, SinkFailure>> + Send;
+    fn mistyped_tables(
+        &self,
+        _target: SinkTarget,
+    ) -> impl Future<Output = BTreeSet<SinkTable>> + Send {
+        std::future::ready(BTreeSet::new())
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LoadOutcome {
     pub load: Result<LoadReport, SinkFailure>,
     pub run_log: Result<RunLogged, SinkFailure>,
+    pub mistyped: BTreeSet<SinkTable>,
 }
 
 pub async fn load_collected<S: CollectSink, C: Clock + ?Sized>(
@@ -353,5 +360,10 @@ pub async fn load_collected<S: CollectSink, C: Clock + ?Sized>(
         report,
     };
     let run_log = sink.record_run(target, &run).await;
-    LoadOutcome { load, run_log }
+    let mistyped = sink.mistyped_tables(target).await;
+    LoadOutcome {
+        load,
+        run_log,
+        mistyped,
+    }
 }

@@ -328,7 +328,7 @@ impl Store {
         file: OutFile,
         records: &[Value],
         completeness: Completeness,
-        (carry, drafts): (&BTreeSet<String>, &BTreeSet<String>),
+        carry: &BTreeSet<String>,
     ) -> Result<Counts, StoreFailure> {
         let path = self.dir.join(file.file_name());
         let previous = self.read_existing(file)?;
@@ -353,7 +353,7 @@ impl Store {
             let kept = match (fresh.remove(&key), completeness) {
                 (Some(updated), _) => {
                     counts.present = counts.present.saturating_add(1);
-                    Some(settled(drafts, &key, line, updated))
+                    Some(updated)
                 }
                 (None, Completeness::Partial) => Some(line),
                 (None, Completeness::Whole) => carry.contains(&key).then_some(line),
@@ -380,12 +380,12 @@ impl Store {
         file: OutFile,
         records: &[Value],
         completeness: Completeness,
-        kept: (&BTreeSet<String>, &BTreeSet<String>),
+        carry: &BTreeSet<String>,
     ) -> Result<Counts, StoreFailure> {
         match file.mode() {
             WriteMode::Append => self.append(file, records),
-            WriteMode::Replace => self.replace(file, records, completeness, kept),
-            WriteMode::Upsert => self.replace(file, records, Completeness::Partial, kept),
+            WriteMode::Replace => self.replace(file, records, completeness, carry),
+            WriteMode::Upsert => self.replace(file, records, Completeness::Partial, carry),
         }
     }
 
@@ -513,8 +513,4 @@ impl LabelBook {
             })
             .collect()
     }
-}
-
-fn settled(drafts: &BTreeSet<String>, key: &str, line: String, updated: String) -> String {
-    if drafts.contains(key) { line } else { updated }
 }

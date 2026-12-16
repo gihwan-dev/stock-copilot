@@ -15,10 +15,10 @@ use broker_toss::{
 use domain::{
     AccountId, BrokerAccountKind, BrokerAccountNumberInput, BrokerAccountRow, BrokerAccountRows,
     BrokerAccountTypeCode, BuyingPower, Currency, FxPair, FxRate, FxRateKind, FxSource, Holding,
-    InstrumentMasterEntry, KnownMarket, MarketCalendar, MarketSession, MarketState,
-    MasterInstrumentFacts, NumericInput, QuoteInstrument, ReportedPortfolio, SavedQuoteInstrument,
-    SectorAssignments, SettlementWindow, SpanSeconds, Symbol, TimeInterval, TimeSpan, Timestamp,
-    TransactionFilter, TransactionKind,
+    InstrumentMappingError, InstrumentMasterEntry, KnownMarket, MarketCalendar, MarketSession,
+    MarketState, MasterInstrumentFacts, NumericInput, QuoteInstrument, ReportedPortfolio,
+    SavedQuoteInstrument, SectorAssignments, SettlementWindow, SpanSeconds, Symbol, TimeInterval,
+    TimeSpan, Timestamp, TransactionFilter, TransactionKind,
 };
 use serde_json::Value;
 
@@ -93,6 +93,8 @@ pub enum Failure {
     AccountMatch,
     NoRate,
     Unweighed,
+    NoMaster,
+    Unsectored,
 }
 
 impl fmt::Display for Failure {
@@ -113,6 +115,8 @@ impl fmt::Display for Failure {
             Self::AccountMatch => "계좌번호 일치",
             Self::NoRate => "환율 없음",
             Self::Unweighed => "비중 계산 못 함",
+            Self::NoMaster => "종목 마스터 없음",
+            Self::Unsectored => "섹터 배정 못 함",
         })
     }
 }
@@ -205,7 +209,7 @@ enum Note {
     BeforeClose,
     Unconfirmed,
     Repaired,
-    RateHeld,
+    Unwritten,
 }
 
 impl Note {
@@ -216,7 +220,7 @@ impl Note {
             Self::BeforeClose => "장 마감 전",
             Self::Unconfirmed => "확인 못 함",
             Self::Repaired => "손상 복구",
-            Self::RateHeld => "환율 없어 스냅샷 보류",
+            Self::Unwritten => "스냅샷 못 씀",
         }
     }
 }
@@ -230,7 +234,6 @@ struct Outcome {
     notes: BTreeMap<Note, usize>,
     prunes: Vec<Prune>,
     carry: BTreeSet<String>,
-    drafts: BTreeSet<String>,
 }
 
 impl Outcome {
@@ -243,7 +246,6 @@ impl Outcome {
             notes: BTreeMap::new(),
             prunes: Vec::new(),
             carry: BTreeSet::new(),
-            drafts: BTreeSet::new(),
         }
     }
 
@@ -431,7 +433,7 @@ impl AccountRead {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Snapshots {
     Write,
-    HoldBack,
+    Skip,
 }
 
 struct HoldingsPass {
@@ -495,50 +497,43 @@ impl HoldingsPass {
         }
     }
 
-    fn take(
-        &mut self,
-        holding: &Holding,
-        (label, moment): (&str, &Moment),
-        figures: &HoldingFigures,
-        plan: Snapshots,
-    ) -> Option<Value> {
-        let line = holding_line(holding, figures);
-        let (close, snapshot) = self.snapshot_of(holding, label, moment, line.clone());
-        let Some(accepted_snapshot) = snapshot else {
-            self.holdings.skip();
-            self.holdings.fail(Failure::Rejected);
-            return None;
-        };
-        match (close, plan) {
-            (Close::Closed(_), Snapshots::Write) => self
-                .holdings
-                .push(OutFile::HoldingSnapshot, accepted_snapshot),
-            (Close::Closed(_), Snapshots::HoldBack) => self.holdings.note(Note::RateHeld, 1),
-            (Close::Open, _) => self.holdings.note(Note::BeforeClose, 1),
-            (Close::Unknown, _) => self.holdings.fail(Failure::Upstream),
-        }
-        held(holding)?;
-        line
-    }
-
-    fn take_all(
+    fn rows_of(
         &mut self,
         holdings: &[Holding],
         (label, moment): (&str, &Moment),
         figures: &dyn Fn(&Holding) -> HoldingFigures,
-        plan: Snapshots,
-    ) -> Option<Vec<Value>> {
-        let mut lines = Vec::new();
-        let mut coverage = Coverage::Full;
+    ) -> Rows {
+        let mut rows = Rows {
+            lines: Vec::new(),
+            snapshots: Vec::new(),
+            coverage: Coverage::Full,
+        };
         for holding in holdings {
-            match self.take(holding, (label, moment), &figures(holding), plan) {
-                Some(line) => lines.push(line),
-                None => coverage = Coverage::Missing,
+            let line = holding_line(holding, &figures(holding));
+            let (close, snapshot) = self.snapshot_of(holding, label, moment, line.clone());
+            let taken = line.zip(snapshot).zip(held(holding));
+            if let Some(((found, accepted_snapshot), _instrument)) = taken {
+                rows.lines.push(found);
+                rows.snapshots.push((close, accepted_snapshot));
+            } else {
+                self.holdings.skip();
+                self.holdings.fail(Failure::Rejected);
+                rows.coverage = Coverage::Missing;
             }
         }
-        match coverage {
-            Coverage::Full => Some(lines),
-            Coverage::Missing => None,
+        rows
+    }
+
+    fn snapshots(&mut self, snapshots: Vec<(Close, Value)>, plan: Snapshots) {
+        for (close, snapshot) in snapshots {
+            match (close, plan) {
+                (Close::Closed(_), Snapshots::Write) => {
+                    self.holdings.push(OutFile::HoldingSnapshot, snapshot);
+                }
+                (Close::Closed(_), Snapshots::Skip) => self.holdings.note(Note::Unwritten, 1),
+                (Close::Open, _) => self.holdings.note(Note::BeforeClose, 1),
+                (Close::Unknown, _) => self.holdings.fail(Failure::Upstream),
+            }
         }
     }
 
@@ -549,92 +544,138 @@ impl HoldingsPass {
             .fold(RateNeed::Unneeded, RateNeed::with)
     }
 
-    fn current(
+    fn gaps(
+        &mut self,
+        read: &AccountRead,
+        (calculated, sectors, cover): (Option<&Calculated>, Option<&SectorAssignments>, &Cover),
+        (rows, current): (&Rows, &Value),
+    ) -> Vec<Failure> {
+        let mut found = Vec::new();
+        match (read.received, calculated.map(|known| known.gap)) {
+            (Coverage::Missing, _) | (Coverage::Full, Some(Gap::Whole)) => {}
+            (Coverage::Full, None) => found.push(Failure::Shape),
+            (Coverage::Full, Some(Gap::NoRate)) => found.push(Failure::NoRate),
+            (Coverage::Full, Some(Gap::Unweighed)) => found.push(Failure::Unweighed),
+        }
+        match (rows.coverage, accepted(OutFile::CurrentHoldings, current)) {
+            (Coverage::Full, Acceptance::Accepted) => {}
+            (Coverage::Missing, _) => found.push(Failure::Rejected),
+            (Coverage::Full, Acceptance::Refused) => {
+                self.holdings.skip();
+                self.holdings.fail(Failure::Rejected);
+                found.push(Failure::Rejected);
+            }
+        }
+        let held_now = read
+            .holdings
+            .as_ref()
+            .map_or(&[][..], |(held_now, _)| held_now);
+        if held_now
+            .iter()
+            .filter_map(held)
+            .any(|instrument| !cover.confirms(&instrument))
+        {
+            found.push(Failure::NoMaster);
+        }
+        if sectors.is_none() {
+            found.push(Failure::Unsectored);
+        }
+        found
+    }
+
+    fn settle(
         &mut self,
         read: &AccountRead,
         moment: &Moment,
+        known: (Option<&Calculated>, Option<&SectorAssignments>, &Cover),
         figures: &dyn Fn(&Holding) -> HoldingFigures,
-        plan: Snapshots,
-    ) -> Coverage {
-        let Some((holdings, _reported)) = &read.holdings else {
-            return Coverage::Missing;
-        };
-        match self.take_all(holdings, (&read.label, moment), figures, plan) {
-            Some(lines) => {
-                let _kept = self.holdings.keep(
-                    OutFile::CurrentHoldings,
-                    Some(current_record(&moment.as_of, &read.label, &lines)),
-                );
-                Coverage::Full
-            }
-            None => Coverage::Missing,
-        }
-    }
-
-    fn summary_row(&mut self, read: &AccountRead, moment: &Moment, calculated: &Calculated) {
-        let record = summary_record(&moment.date, &read.label, &calculated.summary);
-        match calculated.gap {
-            Gap::Whole => {}
-            Gap::NoRate => self.account.fail(Failure::NoRate),
-            Gap::Unweighed => self.account.fail(Failure::Unweighed),
-        }
-        match (calculated.gap, key_of(OutFile::AccountSummary, &record)) {
-            (Gap::NoRate | Gap::Unweighed, Some(key)) => {
-                let _fresh = self.account.drafts.insert(key);
-            }
-            (Gap::Whole, _) | (_, None) => {}
-        }
-        let _summary = self.account.keep(OutFile::AccountSummary, Some(record));
-    }
-
-    fn account_rows(
-        &mut self,
-        read: &AccountRead,
-        moment: &Moment,
-        (calculated, listed): (Option<&Calculated>, Coverage),
     ) {
+        let Some((held_now, _reported)) = &read.holdings else {
+            return;
+        };
+        let rows = self.rows_of(held_now, (&read.label, moment), figures);
+        let current = current_record(&moment.as_of, &read.label, &rows.lines);
+        let found = self.gaps(read, known, (&rows, &current));
         match read.received {
-            Coverage::Full => {}
-            Coverage::Missing => return,
+            Coverage::Full => self.account.push(
+                OutFile::Account,
+                account_record(&moment.as_of, &read.label, &read.facts),
+            ),
+            Coverage::Missing => {}
         }
-        let _kept = self.account.keep(
-            OutFile::Account,
-            Some(account_record(&moment.as_of, &read.label, &read.facts)),
-        );
-        match (calculated, listed) {
-            (Some(found), Coverage::Full) => self.summary_row(read, moment, found),
-            (Some(_), Coverage::Missing) => self.account.fail(Failure::Rejected),
-            (None, _) => self.account.fail(Failure::Shape),
+        match (read.received, found.is_empty(), known.0) {
+            (Coverage::Full, true, Some(calculated)) => {
+                self.snapshots(rows.snapshots, Snapshots::Write);
+                self.holdings.push(OutFile::CurrentHoldings, current);
+                let _summary = self.account.keep(
+                    OutFile::AccountSummary,
+                    Some(summary_record(
+                        &moment.date,
+                        &read.label,
+                        &calculated.summary,
+                    )),
+                );
+            }
+            (Coverage::Full, true, None)
+            | (Coverage::Full, false, _)
+            | (Coverage::Missing, _, _) => {
+                self.snapshots(rows.snapshots, Snapshots::Skip);
+                for failure in found {
+                    self.account.fail(failure);
+                }
+                match key_of(OutFile::CurrentHoldings, &current) {
+                    Some(key) => {
+                        let _fresh = self.holdings.carry.insert(key);
+                    }
+                    None => self.holdings.fail(Failure::Shape),
+                }
+            }
         }
     }
 
-    fn build(&mut self, moment: &Moment, rate: Option<FxRate>, sectors: &SectorAssignments) {
+    fn build(
+        &mut self,
+        moment: &Moment,
+        rate: Option<FxRate>,
+        (sectors, cover): (Option<&SectorAssignments>, &Cover),
+    ) {
+        let fallback = SectorAssignments::default();
+        let assigned = match sectors {
+            Some(found) => found,
+            None => &fallback,
+        };
         self.reads.reverse();
         while let Some(owned) = self.reads.pop() {
             let read = &owned;
             let calculated = match (&read.holdings, read.krw, read.usd) {
-                (Some((holdings, reported)), Some(krw), Some(usd)) => calculate(
+                (Some((held_now, reported)), Some(krw), Some(usd)) => calculate(
                     &AccountInputs {
-                        holdings: holdings.clone(),
+                        holdings: held_now.clone(),
                         reported: Some(*reported),
                         krw,
                         usd,
                     },
                     rate,
-                    sectors,
+                    assigned,
                 ),
                 (None, _, _) | (_, None, _) | (_, _, None) => None,
             };
-            let plan = match (read.rate_need(), rate) {
-                (RateNeed::Needed, None) => Snapshots::HoldBack,
-                (RateNeed::Needed, Some(_)) | (RateNeed::Unneeded, _) => Snapshots::Write,
-            };
             let allocation = calculated.as_ref().map(|found| &found.allocation);
-            let figures = |holding: &Holding| holding_figures(holding, rate, allocation, sectors);
-            let listed = self.current(read, moment, &figures, plan);
-            self.account_rows(read, moment, (calculated.as_ref(), listed));
+            let figures = |holding: &Holding| holding_figures(holding, rate, allocation, assigned);
+            self.settle(
+                read,
+                moment,
+                (calculated.as_ref(), sectors, cover),
+                &figures,
+            );
         }
     }
+}
+
+struct Rows {
+    lines: Vec<Value>,
+    snapshots: Vec<(Close, Value)>,
+    coverage: Coverage,
 }
 
 const fn cash_word(currency: Currency) -> &'static str {
@@ -880,9 +921,44 @@ fn take_entry(outcome: &mut Outcome, market: KnownMarket, entry: &InstrumentMast
     }
 }
 
-async fn instruments(reader: &Reader) -> (Outcome, Vec<InstrumentMasterEntry>) {
+#[derive(Debug, Default)]
+struct Cover {
+    reached: BTreeSet<&'static str>,
+    unconfirmed: BTreeSet<(&'static str, String)>,
+}
+
+impl Cover {
+    fn confirms(&self, instrument: &HeldInstrument) -> bool {
+        self.reached.contains(instrument.market)
+            && !self
+                .unconfirmed
+                .contains(&(instrument.market, instrument.symbol.clone()))
+    }
+
+    fn take(&mut self, market: KnownMarket, entries: &[InstrumentMasterEntry]) {
+        let _reached = self.reached.insert(market_word(market));
+        for entry in entries {
+            match entry {
+                InstrumentMasterEntry::Available(_)
+                | InstrumentMasterEntry::Unavailable {
+                    reason: InstrumentMappingError::Retired,
+                    ..
+                } => {}
+                InstrumentMasterEntry::Unavailable { source, .. } => {
+                    let _fresh = self.unconfirmed.insert((
+                        market_word(source.market()),
+                        source.symbol().as_str().to_owned(),
+                    ));
+                }
+            }
+        }
+    }
+}
+
+async fn instruments(reader: &Reader) -> (Outcome, Vec<InstrumentMasterEntry>, Cover) {
     let mut outcome = Outcome::new(Source::Instruments);
     let mut kept = Vec::new();
+    let mut cover = Cover::default();
     for market in [KnownMarket::Kr, KnownMarket::Us] {
         if outcome.failures.contains(&Failure::Denied) {
             break;
@@ -896,11 +972,12 @@ async fn instruments(reader: &Reader) -> (Outcome, Vec<InstrumentMasterEntry>) {
                     take_entry(&mut outcome, market, entry);
                 }
                 kept.extend_from_slice(master.entries());
+                cover.take(market, master.entries());
             }
             Err(error) => outcome.fail(error.into()),
         }
     }
-    (outcome, kept)
+    (outcome, kept, cover)
 }
 
 struct CalendarPass {
@@ -1026,7 +1103,9 @@ async fn account_sources(
                 | Failure::LabelsLost
                 | Failure::AccountMatch
                 | Failure::NoRate
-                | Failure::Unweighed => Failure::Upstream,
+                | Failure::Unweighed
+                | Failure::NoMaster
+                | Failure::Unsectored => Failure::Upstream,
             };
             Sources::Failed(vec![
                 Outcome::failed(Source::Holdings, failure),
@@ -1083,10 +1162,11 @@ async fn gather(
         account_sources(reader, moment, (book, listing), calendar.closes).await
     };
     let denial = sources.denied();
-    let (master, entries) = match denial {
+    let (master, entries, cover) = match denial {
         Denial::Denied => (
             Outcome::failed(Source::Instruments, Failure::Denied),
             Vec::new(),
+            Cover::default(),
         ),
         Denial::Allowed => instruments(reader).await,
     };
@@ -1098,11 +1178,8 @@ async fn gather(
                 prices,
             } = *read;
             let rate = usable_rate(reader, &mut pass, moment.now, denial).await;
-            let sectors = sector_assignments(&entries, moment.now).unwrap_or_else(|| {
-                pass.account.fail(Failure::Shape);
-                SectorAssignments::default()
-            });
-            pass.build(moment, rate, &sectors);
+            let sectors = sector_assignments(&entries, moment.now);
+            pass.build(moment, rate, (sectors.as_ref(), &cover));
             vec![pass.holdings, pass.account, trades, prices]
         }
         Sources::Failed(found) => found,
@@ -1342,7 +1419,7 @@ fn withdraw_cancelled(store: &mut Store, prunes: &[Prune]) -> Result<usize, Stor
             OutFile::TransactionCancel,
             &evidence,
             Completeness::Partial,
-            (&BTreeSet::new(), &BTreeSet::new()),
+            &BTreeSet::new(),
         )?;
     }
     store.prune(OutFile::Transaction, prunes)
@@ -1375,12 +1452,7 @@ fn store_outcomes(dir: &Path, outcomes: Vec<Outcome>, guard: Option<&AccountNumb
                 (None, Completeness::Partial) => continue,
                 (None, Completeness::Whole) => Vec::new(),
             };
-            match store.save(
-                file,
-                &records,
-                completeness,
-                (&outcome.carry, &outcome.drafts),
-            ) {
+            match store.save(file, &records, completeness, &outcome.carry) {
                 Ok(counts) => {
                     let _previous = saved.insert(file, counts);
                 }

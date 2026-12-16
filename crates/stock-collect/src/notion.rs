@@ -151,7 +151,7 @@ pub(crate) fn notion_init<E: EnvSource, P: CollectPlatform, Out: Write, Err: Wri
         Ok(context) => context,
         Err(exit) => return exit,
     };
-    let (exit, _readiness) = prepare(&context, options.target, out, err);
+    let (exit, _readiness) = prepare(&context, (options.target, Mistypes::Report), out, err);
     exit
 }
 
@@ -176,29 +176,46 @@ pub(crate) enum Readiness {
     Unloadable,
 }
 
-fn unchecked_line(table: SinkTable, failure: SinkFailure) -> String {
-    match failure {
-        SinkFailure::ColumnTypeMismatch => {
-            format!(
-                "노션 DB '{table}'의 열을 점검하다 멈췄습니다. {failure} 이 표에는 싣지 않습니다."
-            )
-        }
-        SinkFailure::Unauthorized
-        | SinkFailure::ParentNotFound
-        | SinkFailure::TablesMissing
-        | SinkFailure::RateLimited
-        | SinkFailure::ServiceTrouble
-        | SinkFailure::Unreachable
-        | SinkFailure::Rejected
-        | SinkFailure::InvalidResponse
-        | SinkFailure::DuplicateTables
-        | SinkFailure::InvalidRecord => format!(
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Mistypes {
+    Report,
+    Defer,
+}
+
+fn mistyped_line(table: SinkTable) -> String {
+    format!(
+        "노션 DB '{table}'의 열을 점검하다 멈췄습니다. {} 이 표에는 싣지 않습니다.",
+        SinkFailure::ColumnTypeMismatch
+    )
+}
+
+fn unchecked_line(table: SinkTable, failure: SinkFailure, mistypes: Mistypes) -> Option<String> {
+    match (failure, mistypes) {
+        (SinkFailure::ColumnTypeMismatch, Mistypes::Report) => Some(mistyped_line(table)),
+        (SinkFailure::ColumnTypeMismatch, Mistypes::Defer) => None,
+        (
+            SinkFailure::Unauthorized
+            | SinkFailure::ParentNotFound
+            | SinkFailure::TablesMissing
+            | SinkFailure::RateLimited
+            | SinkFailure::ServiceTrouble
+            | SinkFailure::Unreachable
+            | SinkFailure::Rejected
+            | SinkFailure::InvalidResponse
+            | SinkFailure::DuplicateTables
+            | SinkFailure::InvalidRecord,
+            _,
+        ) => Some(format!(
             "노션 DB '{table}'의 열을 점검하지 못했습니다. {failure} 다시 실행하면 마저 점검합니다."
-        ),
+        )),
     }
 }
 
-fn prepared_exit<Err: Write>(tables: &PreparedTables, err: &mut Err) -> CollectExit {
+fn prepared_exit<Err: Write>(
+    tables: &PreparedTables,
+    mistypes: Mistypes,
+    err: &mut Err,
+) -> CollectExit {
     for (table, failure) in &tables.uncreated {
         write_line(
             err,
@@ -207,9 +224,11 @@ fn prepared_exit<Err: Write>(tables: &PreparedTables, err: &mut Err) -> CollectE
             ),
         );
     }
-    for (table, failure) in &tables.unchecked {
-        write_line(err, &unchecked_line(*table, *failure));
-    }
+    tables
+        .unchecked
+        .iter()
+        .filter_map(|(table, failure)| unchecked_line(*table, *failure, mistypes))
+        .for_each(|line| write_line(err, &line));
     for (table, failure) in &tables.unrenamed {
         write_line(
             err,
@@ -239,7 +258,7 @@ fn prepared_exit<Err: Write>(tables: &PreparedTables, err: &mut Err) -> CollectE
 
 pub(crate) fn prepare<Out: Write, Err: Write>(
     context: &Context,
-    target: SinkTarget,
+    (target, mistypes): (SinkTarget, Mistypes),
     out: &mut Out,
     err: &mut Err,
 ) -> (CollectExit, Readiness) {
@@ -249,7 +268,7 @@ pub(crate) fn prepare<Out: Write, Err: Write>(
     {
         Ok(tables) => {
             if write_tables(&tables, out).is_ok() {
-                (prepared_exit(&tables, err), Readiness::Loadable)
+                (prepared_exit(&tables, mistypes, err), Readiness::Loadable)
             } else {
                 (
                     fail(
@@ -324,18 +343,27 @@ fn finish<Out: Write, Err: Write>(
         let message = format!("실행 기록을 남기지 못했습니다. {failure}");
         return fail(err, &message, CollectExit::NotionFailed);
     }
+    for table in &outcome.mistyped {
+        write_line(err, &mistyped_line(*table));
+    }
+    let elsewhere = report
+        .tables
+        .iter()
+        .filter(|row| !outcome.mistyped.contains(&row.table))
+        .fold(RowCount::default(), |sum, row| sum.plus(row.counts.failed));
     match report.outcome() {
         RunOutcome::Succeeded => CollectExit::Success,
-        RunOutcome::PartiallyFailed | RunOutcome::Failed if report.totals().failed > held => fail(
+        RunOutcome::PartiallyFailed | RunOutcome::Failed if elsewhere > held => fail(
             err,
             "일부 행을 적재하지 못했습니다. 같은 입력으로 다시 실행하면 빠진 행만 채웁니다.",
             CollectExit::LoadPartiallyFailed,
         ),
-        RunOutcome::PartiallyFailed | RunOutcome::Failed => fail(
+        RunOutcome::PartiallyFailed | RunOutcome::Failed if outcome.mistyped.is_empty() => fail(
             err,
             "일부 레코드를 노션에 보내지 않았습니다.",
             CollectExit::LoadPartiallyFailed,
         ),
+        RunOutcome::PartiallyFailed | RunOutcome::Failed => CollectExit::LoadPartiallyFailed,
     }
 }
 
@@ -596,7 +624,12 @@ fn load_with_held(
             report,
         };
         let run_log = context.sink.record_run(target, &run).await;
-        LoadOutcome { load, run_log }
+        let mistyped = context.sink.mistyped_tables(target).await;
+        LoadOutcome {
+            load,
+            run_log,
+            mistyped,
+        }
     })
 }
 
