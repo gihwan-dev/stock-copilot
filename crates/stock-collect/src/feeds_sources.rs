@@ -56,8 +56,8 @@ impl Sidecar {
         ledger.error = Some(ledger.error.unwrap_or(error));
     }
 
-    fn reach(&self) {
-        self.ledger().cap = Cap::Reached;
+    fn reach(&self, later: BTreeSet<String>) {
+        self.ledger().cap = Cap::Reached(later);
     }
 
     fn mark(&self, day: CalendarDate, mark: PageMark) {
@@ -193,6 +193,24 @@ fn order(times: impl Iterator<Item = PublicationTime>) -> Order {
     }
 }
 
+fn later_than_tail(entries: &[KindDisclosureEntry]) -> BTreeSet<String> {
+    let timed: Vec<(&KindDisclosureEntry, Timestamp)> = entries
+        .iter()
+        .filter_map(|entry| match entry.published_at() {
+            PublicationTime::Known(at) => Some((entry, at)),
+            PublicationTime::NotProvided => None,
+        })
+        .collect();
+    let Some(tail) = timed.iter().map(|(_entry, at)| *at).min() else {
+        return BTreeSet::new();
+    };
+    timed
+        .into_iter()
+        .filter(|(_entry, at)| *at > tail)
+        .map(|(entry, _at)| receipt_text(entry.disclosure()).to_owned())
+        .collect()
+}
+
 #[derive(Debug)]
 pub(crate) struct KindFeed<'a> {
     pub(crate) client: &'a SourceHttpClient,
@@ -222,7 +240,7 @@ impl NewsFeed for KindFeed<'_> {
         self.sidecar.note(FeedNote::Unreadable, report.skipped);
         if report.entries.len().saturating_add(report.skipped) >= usize::from(window.page_size()) {
             match order(report.entries.iter().map(KindDisclosureEntry::published_at)) {
-                Order::NewestFirst => self.sidecar.reach(),
+                Order::NewestFirst => self.sidecar.reach(later_than_tail(&report.entries)),
                 Order::Mixed => self.sidecar.fail(FeedFailure::CapReached),
             }
         }

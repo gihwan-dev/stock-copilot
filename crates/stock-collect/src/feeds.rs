@@ -15,6 +15,7 @@ use application::{
 use domain::{
     CalendarDate, CalendarYear, DataSource, Nanosecond, SpanSeconds, TimeSpan, Timestamp,
 };
+use serde_json::Value;
 use sources::{
     DartDisclosureClient, FredSeries, HttpDataSource, PressMacroSource, RssNewsFeed,
     SourceEndpoint, SourceHttpClient, SourcePayload, SourceWait, TreasuryTenor, UsMacroClient,
@@ -424,12 +425,22 @@ async fn gather(kit: &Kit<'_>) -> Vec<Row> {
 
 fn judge_caps(store: &mut Store, rows: &mut [Row]) {
     for row in rows.iter_mut() {
-        match row.cap {
+        let later: Vec<Value> = match &row.cap {
             Cap::Clear => continue,
-            Cap::Reached => {}
-        }
+            Cap::Reached(receipts) => row
+                .records
+                .iter()
+                .filter(|record| {
+                    record
+                        .get("id")
+                        .and_then(Value::as_str)
+                        .is_some_and(|id| receipts.contains(id))
+                })
+                .cloned()
+                .collect(),
+        };
         let before = store.repaired(row.file);
-        match store.overlap(row.file, &row.records) {
+        match store.overlap(row.file, &later) {
             Ok(Overlap::Overlaps) => {}
             Ok(Overlap::Apart) | Err(_) => row.fail(FeedFailure::CapReached),
         }

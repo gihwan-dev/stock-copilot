@@ -1345,10 +1345,26 @@ mod tests {
     }
 
     #[test]
-    fn kind_at_its_page_size_overlapping_only_one_saved_item_is_not_a_cap_failure() {
-        let setup = Setup::new("kind-cap-one");
+    fn kind_at_its_page_size_overlapping_only_in_its_oldest_minute_is_a_cap_failure() {
+        let setup = Setup::new("kind-cap-tail-minute");
         let first = newest_first(0..10);
         setup.route(KIND_PATH, None, reply(&kind_numbered(&first)));
+        assert_eq!(setup.run(KEYED).exit, CollectExit::Success);
+        let later = newest_first(9..509);
+        setup.route(KIND_PATH, None, reply(&kind_numbered(&later)));
+        let outcome = setup.run(KEYED);
+        assert_eq!(
+            line(&outcome, "KindDisclosure"),
+            "KindDisclosure: 새 항목 499, 건너뜀 1, 실패 상한 도달 가능 누락"
+        );
+        assert_eq!(outcome.exit, CollectExit::LoadPartiallyFailed);
+        assert_eq!(kind_status(&setup)["state"], "unavailable");
+    }
+
+    #[test]
+    fn kind_at_its_page_size_overlapping_one_item_after_its_oldest_minute_is_not_a_cap_failure() {
+        let setup = Setup::new("kind-cap-one-later");
+        setup.route(KIND_PATH, None, reply(&kind_numbered(&[12])));
         assert_eq!(setup.run(KEYED).exit, CollectExit::Success);
         let later = newest_first(9..509);
         setup.route(KIND_PATH, None, reply(&kind_numbered(&later)));
@@ -1358,6 +1374,7 @@ mod tests {
             "KindDisclosure: 새 항목 499, 건너뜀 1, 실패 없음"
         );
         assert_eq!(outcome.exit, CollectExit::Success);
+        assert_eq!(kind_status(&setup)["state"], "healthy");
     }
 
     #[test]
@@ -1460,6 +1477,26 @@ mod tests {
             line(&outcome, "KindDisclosure"),
             "KindDisclosure: 새 항목 495, 건너뜀 5, 실패 상한 도달 가능 누락"
         );
+        assert_eq!(outcome.exit, CollectExit::LoadPartiallyFailed);
+    }
+
+    #[test]
+    fn kind_at_its_page_size_rising_once_in_the_middle_is_a_cap_failure() {
+        let setup = Setup::new("kind-cap-middle-rise");
+        setup.route(KIND_PATH, None, reply(&kind_items(10)));
+        assert_eq!(setup.run(KEYED).exit, CollectExit::Success);
+        let mut later = newest_first(5..505);
+        assert_eq!((later[249], later[250]), (255, 254));
+        later.swap(249, 250);
+        assert_eq!((later[0], later[499]), (504, 5));
+        setup.route(KIND_PATH, None, reply(&kind_numbered(&later)));
+        let outcome = setup.run(KEYED);
+        assert_eq!(
+            line(&outcome, "KindDisclosure"),
+            "KindDisclosure: 새 항목 495, 건너뜀 5, 실패 상한 도달 가능 누락"
+        );
+        assert_eq!(outcome.exit, CollectExit::LoadPartiallyFailed);
+        assert_eq!(kind_status(&setup)["state"], "unavailable");
     }
 
     #[test]

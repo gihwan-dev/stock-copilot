@@ -132,11 +132,11 @@ impl fmt::Display for Remark {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub(crate) enum Cap {
     #[default]
     Clear,
-    Reached,
+    Reached(BTreeSet<String>),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
