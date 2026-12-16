@@ -334,6 +334,14 @@ mod tests {
             ok(&json!({"result": {"currency": "USD", "cashBuyingPower": "3500.525"}})),
         );
         fake.route("GET", "/api/v1/transactions", None, ok(&transactions()));
+        fake.route(
+            "GET",
+            "/api/v1/exchange-rate",
+            None,
+            ok(&json!({"result": {"baseCurrency": "USD", "quoteCurrency": "KRW", "rate": "1351", "midRate": "1350.5",
+                "basisPoint": "0", "rateChangeType": "UP",
+                "validFrom": "2026-03-26T09:00:00+09:00", "validUntil": "2026-03-27T09:00:00+09:00"}})),
+        );
     }
 
     fn route_market(fake: &FakeToss) {
@@ -714,14 +722,14 @@ mod tests {
         assert_eq!(held[1]["name"], "000660");
         assert_eq!(held[2]["symbol"], "AAPL");
         assert_eq!(held[2]["current_price"], "178.5");
-        for field in [
-            "market_value_krw",
-            "cost_krw",
-            "pnl_krw",
-            "weight",
-            "return_rate",
+        for (field, expected) in [
+            ("market_value_krw", "2410643"),
+            ("cost_krw", "2097327"),
+            ("pnl_krw", "313316"),
+            ("weight", "11.91"),
+            ("return_rate", "14.94"),
         ] {
-            assert!(held[2].get(field).is_none(), "{field}");
+            assert_eq!(held[2][field], expected, "{field} {}", held[2]);
         }
 
         let snapshots = setup.lines("holding_snapshot.jsonl");
@@ -918,6 +926,7 @@ mod tests {
             "/api/v1/stocks",
             "/api/v1/market-calendar/KR",
             "/api/v1/market-calendar/US",
+            "/api/v1/exchange-rate",
         ];
         let paths: BTreeSet<&str> = requests
             .iter()

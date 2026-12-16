@@ -149,6 +149,7 @@ mod tests {
             pnl_krw: Some(decimal("-1500.25")),
             return_rate: Some(decimal("1.5")),
             weight: Some(decimal("33.3")),
+            concentration: None,
         }
     }
 
@@ -346,6 +347,9 @@ mod tests {
             hhi: Some(decimal("0.21")),
             effective_holdings: Some(decimal("4.7")),
             concentration: Some(broker("주의")),
+            fx_rate: None,
+            fx_as_of: None,
+            daily_pnl_krw: None,
         });
         let report =
             block_on(sink(&fake, &clock).load_records(SinkTarget::Test, &batch(vec![summary])))
@@ -362,7 +366,10 @@ mod tests {
             number("총평가금액(원)"),
             Some(serde_json::json!(123_456_789.12_f64))
         );
-        assert_eq!(number("예수금(원)"), Some(serde_json::json!(0.0_f64)));
+        assert_eq!(
+            number("주문 가능 현금(원)"),
+            Some(serde_json::json!(0.0_f64))
+        );
         assert_eq!(number("총자산(원)"), Some(Value::Null));
         assert_eq!(
             number("평가 손익(원)"),
@@ -929,7 +936,7 @@ mod tests {
         );
         fake.duplicate_row(TEST_PAGE, "현재 보유", "계좌 1|KR|000660");
         let start = fake.requests().len();
-        let dedupe_patch = start + 4 + 1 + 2 + 1;
+        let dedupe_patch = start + 4 + 1 + 1 + 2 + 1;
         for retry in 0..3 {
             fake.inject(dedupe_patch + retry, FakeNotionFault::Status(500));
         }
