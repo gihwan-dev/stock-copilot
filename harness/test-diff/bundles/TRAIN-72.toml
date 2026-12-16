@@ -1,0 +1,57 @@
+task = "TRAIN-72"
+base_commit = "ac59a292392fb7196aae61fbafa36a045cfa8a63"
+merge_head = "59c39ca8650187e0e98d36ebd457836bee37a929"
+reason = "ADR 0272 2.5단계 SC-1d·1e(환율과 계좌 요약): application AccountSummary·HoldingLine에 새 필드(환율·환율 기준 시각·오늘 손익·쏠림 등)가 생겨 기존 리터럴에 None 필드만 채우고, 예수금 열 이름 바꾸기(주문 가능 현금)와 요약 표 쓰기 모드(UpdateByKey)·같은 입력 재적재 때 요약 갱신 수·열 점검 GET 한 번에 따른 주입 순번을 새 동작에 맞춤. 환율 경로 고정값 추가와 AAPL 원화 칸 기대값을 domain 환산 값으로 바꿈(값 손계산 확인). 가짜 노션 열 종류 엄격화에 맞춰 SC-2b 고정 스키마를 실제 열 종류로 바꿈. 단언 약화 없음(매 회차 리뷰어·비판자 확인). 독립 리뷰·비판 3회차(PR #127, docs/reviews/SC-1d.md)"
+findings = [
+  "test-diff:modified:application::collect_sink tests::tables_have_fixed_titles_and_write_modes",
+  "test-diff:modified:notion-sink::notion_sink tests::amounts_are_copied_as_numbers_without_calculation",
+  "test-diff:modified:notion-sink::notion_sink tests::archiving_sold_holdings_covers_duplicate_pages_left_behind",
+  "test-diff:modified:stock-collect::notion_tests tests::loading_the_same_jsonl_twice_keeps_every_table_row_count",
+  "test-diff:modified:stock-collect::sync_tests tests::notion_init_reports_the_renamed_legacy_column_once",
+  "test-diff:modified:stock-collect::toss_tests tests::holdings_and_account_keep_raw_values_without_krw_guesses",
+  "test-diff:modified:stock-collect::toss_tests tests::only_get_requests_reach_toss_except_token_issue",
+  "test-diff:modified:stock-collect::toss_tests tests::rejected_holding_keeps_previous_holdings_list_and_flags_prices",
+  "test-diff:support-modified:notion-sink::notion_sink tests::fn holding",
+  "test-diff:support-modified:notion-sink::sc2b_trades tests::fn both_columns_schema",
+  "test-diff:support-modified:notion-sink::sc2b_trades tests::fn encoded_legacy_schema",
+  "test-diff:support-modified:notion-sink::sc2b_trades tests::fn legacy_trade_schema",
+  "test-diff:support-modified:stock-collect::sync_tests tests::fn legacy_notion",
+  "test-diff:support-modified:stock-collect::sync_tests tests::fn legacy_trade_schema",
+  "test-diff:support-modified:stock-collect::toss_tests tests::fn route_account",
+  "test-diff:support-modified:testkit fake_notion_state::impl impl FakeState",
+]
+
+[[file]]
+path = "crates/adapters/notion-sink/tests/notion_sink.rs"
+before_sha256 = "c4862a19933b581f6da86c2df42bf11b406087ec3b47633978d8d0b6303a659b"
+after_sha256 = "b32857230dbfae1f3bfa69f379d558046a255e4d6d486c3ab11614165faaa4c0"
+
+[[file]]
+path = "crates/adapters/notion-sink/tests/sc2b_trades.rs"
+before_sha256 = "eb2d6853f969731755682954bcb4d3678cd494f0c0e2306068b1eec5bd88438a"
+after_sha256 = "1f7d06191b9d9eb9d919a588e730968b2c5b69280f9512eb1f67c9386c8a1034"
+
+[[file]]
+path = "crates/application/tests/collect_sink.rs"
+before_sha256 = "c30b0385d420faae4e795d3f1adeb903e8c3e378f8055d1bb60e3b9090bb8e69"
+after_sha256 = "ff8a8b9618911a213838fed6112d4c8a168c7c03bf674656e173cd072b676924"
+
+[[file]]
+path = "crates/stock-collect/tests/notion_tests.rs"
+before_sha256 = "124724c62b9b2e25c58d452e30ba2ac8678e3a55de14f8dd8469dae335836e82"
+after_sha256 = "449431e32926fb43e8747f8fa6988d3120c2c3e29ef165311bb3f7cba5b12d0d"
+
+[[file]]
+path = "crates/stock-collect/tests/sync_tests.rs"
+before_sha256 = "51bd0e7c358501d8390a78f5ec3920ddb9d65785390aaaacf5419fb70add14e1"
+after_sha256 = "6ba9e8ab6b458a38bf80df8a40f9a2e7659b61175a14aec819825af749d1d459"
+
+[[file]]
+path = "crates/stock-collect/tests/toss_tests.rs"
+before_sha256 = "c622271ad9d0faa504ed63ba9e3a6a9ba5415d55f6e6ecf342509ad547ec131c"
+after_sha256 = "f27f210344c97a3c8a553b5f0e0464ad2d19fbc57f2c84971a54671b7ed1b3e7"
+
+[[file]]
+path = "crates/testkit/src/fake_notion_state.rs"
+before_sha256 = "8c322f67567c9cbf5926644c76977a7ad3b1dd5088a921907123de203bde9c18"
+after_sha256 = "3031cc82835541f4eec68901e3d8763763137e74b07a7b44cde8593743e1b8d5"
