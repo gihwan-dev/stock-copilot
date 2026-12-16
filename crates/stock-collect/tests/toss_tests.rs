@@ -1361,7 +1361,7 @@ mod tests {
         assert_eq!(setup.read("current_holdings.jsonl"), before);
         assert_eq!(
             line_of(&outcome.stdout, "보유 종목"),
-            "보유 종목: 새 항목 0, 건너뜀 3, 실패 레코드 거부"
+            "보유 종목: 새 항목 0, 건너뜀 1, 스냅샷 못 씀 2, 실패 레코드 거부"
         );
         assert!(
             line_of(&outcome.stdout, "일봉").ends_with("실패 선행 소스 실패"),
