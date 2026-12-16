@@ -132,6 +132,13 @@ impl fmt::Display for Remark {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) enum Cap {
+    #[default]
+    Clear,
+    Reached,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Gap {
     Covered,
@@ -171,6 +178,7 @@ pub(crate) struct Row {
     pub(crate) error: Option<InformationError>,
     pub(crate) remarks: BTreeSet<Remark>,
     pub(crate) pages: BTreeMap<CalendarDate, PageMark>,
+    pub(crate) cap: Cap,
 }
 
 impl Row {
@@ -186,6 +194,7 @@ impl Row {
             error: None,
             remarks: BTreeSet::new(),
             pages: BTreeMap::new(),
+            cap: Cap::Clear,
         }
     }
 

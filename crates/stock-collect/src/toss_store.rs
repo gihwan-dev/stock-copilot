@@ -272,6 +272,19 @@ impl Store {
         Ok(kept.into_iter().map(|(key, _line)| key).collect())
     }
 
+    pub(crate) fn overlap(
+        &mut self,
+        file: OutFile,
+        records: &[Value],
+    ) -> Result<Overlap, StoreFailure> {
+        let known = self.trusted_keys(file)?;
+        Ok(records
+            .iter()
+            .filter_map(|record| key_of(file, record))
+            .find(|key| known.contains(key))
+            .map_or(Overlap::Apart, |_key| Overlap::Overlaps))
+    }
+
     fn remember(&mut self, file: OutFile, keys: BTreeSet<String>) -> Result<(), StoreFailure> {
         let path = self.dir.join(file.file_name());
         let state = FileState {

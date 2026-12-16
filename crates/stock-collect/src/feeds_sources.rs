@@ -18,7 +18,7 @@ use sources::{
 
 use crate::feeds_budget::Allowance;
 use crate::feeds_progress::{PageMark, Progress};
-use crate::feeds_records::{Facts, FeedFailure, FeedNote, receipt_text};
+use crate::feeds_records::{Cap, Facts, FeedFailure, FeedNote, receipt_text};
 
 const DART_TODAY_RSS_URL: &str = "https://dart.fss.or.kr/api/todayRSS.xml";
 
@@ -31,6 +31,7 @@ pub(crate) struct Ledger {
     pub(crate) notes: BTreeMap<FeedNote, usize>,
     pub(crate) error: Option<InformationError>,
     pub(crate) pages: BTreeMap<CalendarDate, PageMark>,
+    pub(crate) cap: Cap,
 }
 
 #[derive(Debug, Default)]
@@ -52,6 +53,10 @@ impl Sidecar {
         let mut ledger = self.ledger();
         let _fresh = ledger.failures.insert(FeedFailure::from(error));
         ledger.error = Some(ledger.error.unwrap_or(error));
+    }
+
+    fn reach(&self) {
+        self.ledger().cap = Cap::Reached;
     }
 
     fn mark(&self, day: CalendarDate, mark: PageMark) {
@@ -191,7 +196,7 @@ impl NewsFeed for KindFeed<'_> {
         }
         self.sidecar.note(FeedNote::Unreadable, report.skipped);
         if report.entries.len().saturating_add(report.skipped) >= usize::from(window.page_size()) {
-            self.sidecar.fail(FeedFailure::CapReached);
+            self.sidecar.reach();
         }
         let now = self.client.now();
         let mut observations = Vec::new();
