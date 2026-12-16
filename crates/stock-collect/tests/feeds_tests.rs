@@ -1771,4 +1771,45 @@ mod tests {
             outcome.stdout
         );
     }
+
+    #[test]
+    fn maekyung_colon_offset_pub_dates_are_kept_with_their_time() {
+        let setup = Setup::new("mk-colon-offset");
+        let item = |number: u32, time: &str| {
+            format!(
+                "<item><title><![CDATA[가상 시황 기사 {number}]]></title><link>https://www.mk.co.kr/news/stock/9999000{number}</link><description><![CDATA[가상 요약]]></description><pubDate>Wed, 09 Dec 2026 {time} +09:00</pubDate></item>"
+            )
+        };
+        let feed = format!(
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?><rss version=\"2.0\"><channel><title>매일경제 : 증권</title>{}{}</channel></rss>",
+            item(1, "08:10:00"),
+            item(2, "08:20:30")
+        );
+        setup.route("/rss/50200011/", None, reply(&feed));
+        let outcome = setup.run(KEYED);
+        assert_eq!(
+            line(&outcome, "Maekyung"),
+            "Maekyung: 새 항목 2, 건너뜀 0, 실패 없음"
+        );
+        assert_eq!(outcome.exit, CollectExit::Success);
+        let news = setup.read("news.jsonl");
+        let maekyung: Vec<Value> = news
+            .lines()
+            .map(|text| serde_json::from_str::<Value>(text).expect("json"))
+            .filter(|record| {
+                record["url"]
+                    .as_str()
+                    .is_some_and(|url| url.starts_with("https://www.mk.co.kr/news/stock/"))
+            })
+            .collect();
+        let mut published: Vec<&str> = maekyung
+            .iter()
+            .map(|record| record["published_at"].as_str().expect("published_at"))
+            .collect();
+        published.sort_unstable();
+        assert_eq!(
+            published,
+            ["2026-12-09T08:10:00+09:00", "2026-12-09T08:20:30+09:00"]
+        );
+    }
 }

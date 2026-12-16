@@ -398,6 +398,13 @@ fn normalize_rfc2822(raw: &str) -> String {
     }
 }
 
+fn compact_colon_offset(normalized: &str) -> Option<String> {
+    let (head, zone) = normalized.rsplit_once(' ')?;
+    let (hours, rest) = zone.split_at_checked(3)?;
+    let minutes = rest.strip_prefix(':')?;
+    (zone.len() == 6).then(|| format!("{head} {hours}{minutes}"))
+}
+
 fn parse_naive_date_time(raw: &str) -> Option<OffsetDateTime> {
     let trimmed = raw.trim();
     let (date_part, rest) = trimmed.split_once([' ', 'T'])?;
@@ -452,6 +459,11 @@ pub fn parse_feed_timestamp(raw: &str) -> PublicationTime {
     }
     let normalized = normalize_rfc2822(trimmed);
     if let Ok(dt) = OffsetDateTime::parse(&normalized, &Rfc2822) {
+        return offset_datetime_to_timestamp(dt);
+    }
+    if let Some(dt) = compact_colon_offset(&normalized)
+        .and_then(|compact| OffsetDateTime::parse(&compact, &Rfc2822).ok())
+    {
         return offset_datetime_to_timestamp(dt);
     }
     if let Some(dt) = parse_naive_date_time(&normalized) {
