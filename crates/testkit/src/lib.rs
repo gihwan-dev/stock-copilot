@@ -85,9 +85,10 @@ pub use ws_server::{
 mod fake_notion;
 mod fake_notion_state;
 mod fake_notion_views;
+pub use fake_notion::{FAKE_VIEWS_VERSION, FakeNotionView};
 pub use fake_notion::{
-    FAKE_VIEWS_VERSION, FakeCreateReply, FakeNotion, FakeNotionFault, FakeNotionRequest,
-    FakeNotionRow, FakeNotionView, FakeSelectSpacing, FakeTrash,
+    FakeCreateReply, FakeNotion, FakeNotionFault, FakeNotionRequest, FakeNotionRow,
+    FakeSelectSpacing, FakeTrash,
 };
 mod fake_toss;
 pub use fake_toss::{FakeToss, FakeTossReply, FakeTossRequest};
