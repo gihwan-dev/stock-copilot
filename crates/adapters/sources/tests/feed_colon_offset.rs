@@ -8,6 +8,7 @@ mod tests {
 
     const DEC_16_08_03_59_UTC: i64 = 1_797_408_239;
     const KST: i32 = 32_400;
+    const LOCAL_17_03_59_AS_UTC: i64 = 1_797_440_639;
 
     fn known(raw: &str) -> (UnixSeconds, OffsetSeconds) {
         match parse_feed_timestamp(raw) {
@@ -85,6 +86,68 @@ mod tests {
             known("2026-12-16 08:03:59 +00:00"),
             at(DEC_16_08_03_59_UTC, 0)
         );
+        assert_eq!(
+            known("Wed, 16 Dec 2026 03:03:59 EST"),
+            at(DEC_16_08_03_59_UTC, -18_000)
+        );
+        assert_eq!(
+            known("Wed, 16 Dec 2026 04:03:59 EDT"),
+            at(DEC_16_08_03_59_UTC, -14_400)
+        );
+        assert_eq!(
+            known("Wed, 16 Dec 2026 08:03:59 UTC"),
+            at(DEC_16_08_03_59_UTC, 0)
+        );
+        assert_eq!(known("2026-12-16T08:03:59Z"), at(DEC_16_08_03_59_UTC, 0));
+        assert_eq!(known("2026-12-16 08:03:59Z"), at(DEC_16_08_03_59_UTC, 0));
+        assert_eq!(known("2026.12.16 17:03:59"), at(DEC_16_08_03_59_UTC, KST));
+        assert_eq!(known("2026/12/16 17:03:59"), at(DEC_16_08_03_59_UTC, KST));
+    }
+
+    #[test]
+    fn colon_offset_bounds_read_like_the_compact_form() {
+        for (colon, compact, offset) in [
+            ("+14:00", "+1400", 50_400_i32),
+            ("-12:00", "-1200", -43_200_i32),
+            ("+23:59", "+2359", 86_340_i32),
+            ("-23:59", "-2359", -86_340_i32),
+            ("-00:00", "-0000", 0_i32),
+        ] {
+            let expected = at(
+                LOCAL_17_03_59_AS_UTC
+                    .checked_sub(i64::from(offset))
+                    .expect("utc"),
+                offset,
+            );
+            assert_eq!(
+                known(&format!("Wed, 16 Dec 2026 17:03:59 {colon}")),
+                expected,
+                "{colon}"
+            );
+            assert_eq!(
+                known(&format!("Wed, 16 Dec 2026 17:03:59 {compact}")),
+                expected,
+                "{compact}"
+            );
+        }
+        for raw in [
+            "Wed, 16 Dec 2026 17:03:59 +24:00",
+            "Wed, 16 Dec 2026 17:03:59 +2400",
+        ] {
+            assert_eq!(
+                parse_feed_timestamp(raw),
+                PublicationTime::NotProvided,
+                "{raw}"
+            );
+        }
+    }
+
+    #[test]
+    fn parenthesized_comment_after_colon_offset_is_not_read_yet() {
+        assert_eq!(
+            parse_feed_timestamp("Wed, 16 Dec 2026 17:03:59 +09:00(KST)"),
+            PublicationTime::NotProvided
+        );
     }
 
     #[test]
@@ -98,7 +161,6 @@ mod tests {
             "Wed, 16 Dec 2026 17:03:59 +09:000",
             "Wed, 16 Dec 2026 17:03:59 +0a:00",
             "Wed, 16 Dec 2026 17:03:59 09:00",
-            "Wed, 16 Dec 2026 17:03:59 +09:00(KST)",
             "Wed, 16 Dec 2026 17:03:59 +09:00 KST",
             "Wed, 16 Dec 2026 17:03:59 ±09:00",
             "+09:00",
