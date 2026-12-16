@@ -4,6 +4,7 @@ use application::{RowCount, SinkFailure, SinkTable};
 use serde_json::{Map, Value, json};
 
 use crate::dashboard::ranked;
+use crate::dashboard_checks::{Check, Drift, Expect, NoteHead, judge, note};
 use crate::http::{ApiVersion, CallError, NotionHttp, SERVER_RETRIES, Verb};
 use crate::schema::{ACCOUNT_PROPERTY, TRADE_TIME_PROPERTY, WEIGHT_PROPERTY};
 use crate::sink::NotionPageId;
@@ -105,6 +106,16 @@ impl Source {
         Ok(json!({ "aggregator": "sum", "property_id": self.id_of(name)? }))
     }
 
+    fn property(&self, path: &'static str, name: &str) -> Result<Check, SinkFailure> {
+        Ok(Check::new(
+            path,
+            Expect::Property {
+                name: String::from(name),
+                id: String::from(self.id_of(name)?),
+            },
+        ))
+    }
+
     fn visible(&self, names: &[&str]) -> Result<Value, SinkFailure> {
         names
             .iter()
@@ -118,18 +129,57 @@ impl Source {
 struct Wanted {
     kind: &'static str,
     settings: Map<String, Value>,
+    checks: Vec<Check>,
 }
 
-fn chart(configuration: Value) -> Wanted {
+const CHART_TYPE: &str = "/configuration/chart_type";
+const X_PROPERTY: &str = "/configuration/x_axis/property_id";
+const Y_PROPERTY: &str = "/configuration/y_axis/property_id";
+const Y_AGGREGATOR: &str = "/configuration/y_axis/aggregator";
+const STACK_PROPERTY: &str = "/configuration/stack_by/property_id";
+const SORT_PROPERTY: &str = "/sorts/0/property";
+const SORT_DIRECTION: &str = "/sorts/0/direction";
+
+#[derive(Debug, Clone, Copy)]
+struct Axes {
+    chart_type: &'static str,
+    across: &'static str,
+    measure: &'static str,
+    stack: Option<&'static str>,
+}
+
+fn chart_checks(source: &Source, axes: Axes) -> Result<Vec<Check>, SinkFailure> {
+    let mut checks = vec![
+        Check::new(CHART_TYPE, Expect::Exact(axes.chart_type)),
+        source.property(X_PROPERTY, axes.across)?,
+        Check::new(Y_AGGREGATOR, Expect::Exact("sum")),
+        source.property(Y_PROPERTY, axes.measure)?,
+    ];
+    if let Some(stack) = axes.stack {
+        checks.push(source.property(STACK_PROPERTY, stack)?);
+    }
+    Ok(checks)
+}
+
+fn sort_checks(source: &Source, column: &str) -> Result<Vec<Check>, SinkFailure> {
+    Ok(vec![
+        Check::new("/sorts", Expect::Filled),
+        source.property(SORT_PROPERTY, column)?,
+        Check::new(SORT_DIRECTION, Expect::Exact("descending")),
+    ])
+}
+
+fn chart(configuration: Value, checks: Vec<Check>) -> Wanted {
     let mut settings = Map::new();
     settings.insert(String::from("configuration"), configuration);
     Wanted {
         kind: "chart",
         settings,
+        checks,
     }
 }
 
-fn table(configuration: Value, filter: Option<Value>, sorts: Value) -> Wanted {
+fn table(configuration: Value, filter: Option<Value>, sorts: Value, checks: Vec<Check>) -> Wanted {
     let mut settings = Map::new();
     settings.insert(String::from("configuration"), configuration);
     settings.insert(String::from("sorts"), sorts);
@@ -139,62 +189,89 @@ fn table(configuration: Value, filter: Option<Value>, sorts: Value) -> Wanted {
     Wanted {
         kind: "table",
         settings,
+        checks,
     }
 }
 
-fn wanted(layout: Layout, source: &Source) -> Result<Wanted, SinkFailure> {
-    Ok(match layout {
-        Layout::Donut(axis) => chart(json!({
-            "type": "chart", "chart_type": "donut",
-            "x_axis": source.select(axis)?, "y_axis": source.sum("평가금액(원)")?,
-            "donut_labels": "name_and_value",
-        })),
-        Layout::LossBars => chart(json!({
-            "type": "chart", "chart_type": "column",
-            "x_axis": source.select("종목")?, "y_axis": source.sum("원화 손익")?,
-            "sort": "y_ascending", "stack_by": source.select(ACCOUNT_PROPERTY)?,
-        })),
-        Layout::Trend => chart(json!({
-            "type": "chart", "chart_type": "line",
-            "x_axis": { "type": "date", "property_id": source.id_of("날짜")?, "group_by": "day", "sort": { "type": "ascending" } },
-            "y_axis": source.sum("총자산(원)")?, "stack_by": source.select(ACCOUNT_PROPERTY)?,
-        })),
-        Layout::Concentration => table(
-            json!({
-                "type": "table",
-                "properties": source.visible(&["종목", ACCOUNT_PROPERTY, WEIGHT_PROPERTY, "쏠림", "평가금액(원)"])?,
-            }),
-            None,
-            json!([{ "property": WEIGHT_PROPERTY, "direction": "descending" }]),
-        ),
-        Layout::RecentTrades => table(
-            json!({ "type": "table" }),
-            Some(json!({ "property": TRADE_TIME_PROPERTY, "date": { "past_month": {} } })),
-            json!([{ "property": TRADE_TIME_PROPERTY, "direction": "descending" }]),
-        ),
-    })
+fn charted(source: &Source, configuration: Value, axes: Axes) -> Result<Wanted, SinkFailure> {
+    Ok(chart(configuration, chart_checks(source, axes)?))
 }
 
-fn covers(actual: &Value, wanted: &Value) -> Option<()> {
-    match wanted {
-        Value::Object(asked) => {
-            let found = actual.as_object()?;
-            asked
-                .iter()
-                .try_for_each(|(key, value)| covers(found.get(key)?, value))
-        }
-        Value::Array(asked) => {
-            let found = actual
-                .as_array()
-                .filter(|found| found.len() == asked.len())?;
-            found
-                .iter()
-                .zip(asked)
-                .try_for_each(|(left, right)| covers(left, right))
-        }
-        Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_) => {
-            (actual == wanted).then_some(())
-        }
+fn donut(source: &Source, slice: &'static str) -> Result<Wanted, SinkFailure> {
+    let configuration = json!({
+        "type": "chart", "chart_type": "donut",
+        "x_axis": source.select(slice)?, "y_axis": source.sum("평가금액(원)")?,
+        "donut_labels": "name_and_value",
+    });
+    let axes = Axes {
+        chart_type: "donut",
+        across: slice,
+        measure: "평가금액(원)",
+        stack: None,
+    };
+    charted(source, configuration, axes)
+}
+
+fn loss_bars(source: &Source) -> Result<Wanted, SinkFailure> {
+    let configuration = json!({
+        "type": "chart", "chart_type": "column",
+        "x_axis": source.select("종목")?, "y_axis": source.sum("원화 손익")?,
+        "sort": "y_ascending", "stack_by": source.select(ACCOUNT_PROPERTY)?,
+    });
+    let axes = Axes {
+        chart_type: "column",
+        across: "종목",
+        measure: "원화 손익",
+        stack: Some(ACCOUNT_PROPERTY),
+    };
+    charted(source, configuration, axes)
+}
+
+fn trend(source: &Source) -> Result<Wanted, SinkFailure> {
+    let configuration = json!({
+        "type": "chart", "chart_type": "line",
+        "x_axis": { "type": "date", "property_id": source.id_of("날짜")?, "group_by": "day", "sort": { "type": "ascending" } },
+        "y_axis": source.sum("총자산(원)")?, "stack_by": source.select(ACCOUNT_PROPERTY)?,
+    });
+    let axes = Axes {
+        chart_type: "line",
+        across: "날짜",
+        measure: "총자산(원)",
+        stack: Some(ACCOUNT_PROPERTY),
+    };
+    charted(source, configuration, axes)
+}
+
+fn concentration(source: &Source) -> Result<Wanted, SinkFailure> {
+    Ok(table(
+        json!({
+            "type": "table",
+            "properties": source.visible(&["종목", ACCOUNT_PROPERTY, WEIGHT_PROPERTY, "쏠림", "평가금액(원)"])?,
+        }),
+        None,
+        json!([{ "property": WEIGHT_PROPERTY, "direction": "descending" }]),
+        sort_checks(source, WEIGHT_PROPERTY)?,
+    ))
+}
+
+fn recent_trades(source: &Source) -> Result<Wanted, SinkFailure> {
+    let mut checks = sort_checks(source, TRADE_TIME_PROPERTY)?;
+    checks.push(Check::new("/filter", Expect::Filled));
+    Ok(table(
+        json!({ "type": "table" }),
+        Some(json!({ "property": TRADE_TIME_PROPERTY, "date": { "past_month": {} } })),
+        json!([{ "property": TRADE_TIME_PROPERTY, "direction": "descending" }]),
+        checks,
+    ))
+}
+
+fn wanted(layout: Layout, source: &Source) -> Result<Wanted, SinkFailure> {
+    match layout {
+        Layout::Donut(axis) => donut(source, axis),
+        Layout::LossBars => loss_bars(source),
+        Layout::Trend => trend(source),
+        Layout::Concentration => concentration(source),
+        Layout::RecentTrades => recent_trades(source),
     }
 }
 
@@ -291,6 +368,7 @@ async fn on_page(
 struct Survey {
     ours: Vec<Found>,
     siblings: BTreeMap<String, usize>,
+    notes: Vec<String>,
 }
 
 async fn survey(http: &NotionHttp, page_id: &str, sources: &[&str]) -> Result<Survey, SinkFailure> {
@@ -403,6 +481,14 @@ fn fits(found: &Found, source: &Source, wanted: &Wanted) -> Option<()> {
     .then_some(())
 }
 
+const fn head<'note>(placement: &'note Placement<'_>, result: &'note str) -> NoteHead<'note> {
+    NoteHead {
+        name: placement.spec.name,
+        kind: placement.wanted.kind,
+        result,
+    }
+}
+
 async fn settle(
     http: &NotionHttp,
     placement: &Placement<'_>,
@@ -423,23 +509,32 @@ async fn settle(
         if Some(index) != keeper {
             remove(http, found, survey).await?;
             counts.removed = counts.removed.plus_one();
+            survey
+                .notes
+                .push(note(head(placement, "removed"), &[], Some(&found.view)));
         }
     }
     match keeper.and_then(|index| candidates.get(index)) {
         None => {
             create(http, placement).await?;
             counts.created = counts.created.plus_one();
+            survey
+                .notes
+                .push(note(head(placement, "created"), &[], None));
         }
         Some(found) => {
-            let settled = placement
-                .wanted
-                .settings
-                .iter()
-                .try_for_each(|(key, value)| covers(found.view.get(key)?, value));
-            if settled.is_none() {
-                amend(http, found, placement.wanted).await?;
-                counts.updated = counts.updated.plus_one();
-            }
+            let (drift, checks) = judge(&found.view, &placement.wanted.checks);
+            let result = match drift {
+                Drift::Settled => "same",
+                Drift::Drifted => {
+                    amend(http, found, placement.wanted).await?;
+                    counts.updated = counts.updated.plus_one();
+                    "patched"
+                }
+            };
+            survey
+                .notes
+                .push(note(head(placement, result), &checks, Some(&found.view)));
         }
     }
     Ok(())
@@ -482,14 +577,12 @@ async fn sources(
     Ok(sources)
 }
 
-pub(crate) async fn ensure_views(
+async fn settle_all(
     http: &NotionHttp,
-    parent: &NotionPageId,
+    sources: &BTreeMap<SinkTable, Source>,
     page_id: &str,
+    found: &mut Survey,
 ) -> Result<ViewCounts, SinkFailure> {
-    let sources = sources(http, parent).await?;
-    let ids: Vec<&str> = sources.values().map(|source| source.id.as_str()).collect();
-    let mut found = survey(http, page_id, &ids).await?;
     let mut counts = ViewCounts::default();
     for spec in SPECS {
         let source = sources.get(&spec.table).ok_or(SinkFailure::TablesMissing)?;
@@ -500,7 +593,21 @@ pub(crate) async fn ensure_views(
             source,
             wanted: &wanted,
         };
-        settle(http, &placement, &mut found, &mut counts).await?;
+        settle(http, &placement, found, &mut counts).await?;
     }
     Ok(counts)
+}
+
+pub(crate) async fn ensure_views(
+    http: &NotionHttp,
+    parent: &NotionPageId,
+    page_id: &str,
+    notes: &mut Vec<String>,
+) -> Result<ViewCounts, SinkFailure> {
+    let sources = sources(http, parent).await?;
+    let ids: Vec<&str> = sources.values().map(|source| source.id.as_str()).collect();
+    let mut found = survey(http, page_id, &ids).await?;
+    let settled = settle_all(http, &sources, page_id, &mut found).await;
+    notes.append(&mut found.notes);
+    settled
 }

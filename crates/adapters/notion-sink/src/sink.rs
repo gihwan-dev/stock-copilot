@@ -115,6 +115,7 @@ pub struct NotionSink {
     pages: NotionPages,
     checked: Mutex<CheckedTables>,
     dashboards: Mutex<DashboardPages>,
+    view_notes: Mutex<Option<Vec<String>>>,
 }
 
 impl fmt::Debug for NotionSink {
@@ -135,6 +136,7 @@ impl NotionSink {
             pages,
             checked: Mutex::new(CheckedTables::default()),
             dashboards: Mutex::new(DashboardPages::default()),
+            view_notes: Mutex::new(None),
         })
     }
 
@@ -142,7 +144,11 @@ impl NotionSink {
         let parent = self.page(target);
         match ensure_page(&self.http, parent).await {
             Ok((page_id, made)) => {
-                let views = ensure_views(&self.http, parent, &page_id).await;
+                let mut notes = Vec::new();
+                let views = ensure_views(&self.http, parent, &page_id, &mut notes).await;
+                if let Some(kept) = self.view_notes.lock().await.as_mut() {
+                    kept.append(&mut notes);
+                }
                 *self.dashboards.lock().await.of(target) = Some(page_id);
                 DashboardPrepared {
                     page: Ok(made),
@@ -153,6 +159,21 @@ impl NotionSink {
                 page: Err(failure),
                 views: Err(failure),
             },
+        }
+    }
+
+    pub async fn keep_view_notes(&self) {
+        *self.view_notes.lock().await = Some(Vec::new());
+    }
+
+    pub async fn take_view_notes(&self) -> Vec<String> {
+        let mut kept = self.view_notes.lock().await;
+        match kept.take() {
+            Some(notes) => {
+                *kept = Some(Vec::new());
+                notes
+            }
+            None => Vec::new(),
         }
     }
 

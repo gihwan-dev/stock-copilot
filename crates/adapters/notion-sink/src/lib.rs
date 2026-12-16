@@ -1,4 +1,5 @@
 mod dashboard;
+mod dashboard_checks;
 mod dashboard_views;
 mod endpoint;
 mod http;
