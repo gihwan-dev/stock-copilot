@@ -1,5 +1,6 @@
 use std::ffi::OsString;
 use std::io;
+use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::Arc;
 
@@ -42,6 +43,13 @@ impl CollectPlatform for ProcessPlatform {
             pace: Arc::new(TokioPace::started()),
             endpoint: NotionEndpoint::public_api().ok()?,
         })
+    }
+
+    fn view_log(&self) -> Option<PathBuf> {
+        std::env::var("STOCK_COLLECT_DEBUG_VIEWS")
+            .ok()
+            .filter(|path| !path.is_empty())
+            .map(PathBuf::from)
     }
 
     fn toss_runtime(&self) -> Option<TossRuntime> {

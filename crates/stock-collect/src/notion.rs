@@ -68,6 +68,10 @@ pub trait CollectPlatform {
     fn feeds_runtime(&self) -> Option<crate::feeds::FeedsRuntime> {
         None
     }
+
+    fn view_log(&self) -> Option<PathBuf> {
+        None
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -83,6 +87,7 @@ pub(crate) struct Context {
     sink: NotionSink,
     clock: Arc<dyn WallClock>,
     runtime: tokio::runtime::Runtime,
+    view_log: Option<PathBuf>,
 }
 
 const FOLDER_FILES: [OutFile; 8] = [
@@ -141,10 +146,15 @@ pub(crate) fn context<E: EnvSource, P: CollectPlatform, Err: Write>(
         .enable_all()
         .build()
         .map_err(|_error| fail(err, unavailable, CollectExit::RuntimeUnavailable))?;
+    let view_log = platform.view_log();
+    if view_log.is_some() {
+        runtime.block_on(sink.keep_view_notes());
+    }
     Ok(Context {
         sink,
         clock: services.clock,
         runtime,
+        view_log,
     })
 }
 
@@ -281,6 +291,25 @@ fn dashboard_exit<Err: Write>(prepared: &DashboardPrepared, err: &mut Err) -> Co
     }
 }
 
+fn write_view_notes<Err: Write>(context: &Context, err: &mut Err) {
+    let Some(path) = context.view_log.as_deref() else {
+        return;
+    };
+    let notes = context.runtime.block_on(context.sink.take_view_notes());
+    let text: String = notes
+        .iter()
+        .flat_map(|line| [line.as_str(), "\n"])
+        .collect();
+    let written = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)
+        .and_then(|mut file| file.write_all(text.as_bytes()));
+    if written.is_err() {
+        write_line(err, "대시보드 보기 진단 기록을 쓰지 못했습니다.");
+    }
+}
+
 pub(crate) fn prepare<Out: Write, Err: Write>(
     context: &Context,
     (target, mistypes): (SinkTarget, Mistypes),
@@ -308,6 +337,7 @@ pub(crate) fn prepare<Out: Write, Err: Write>(
             let dashboard = context
                 .runtime
                 .block_on(context.sink.prepare_dashboard(target));
+            write_view_notes(context, err);
             let shown = dashboard_exit(&dashboard, err);
             Prepared {
                 exit: match standing(exit) {

@@ -1,10 +1,15 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use application::{AccountSummary, CollectRecord, DecimalText, SinkFailure};
+use domain::{
+    CalendarDate, CalendarYear, DayNumber, MonthNumber, Nanosecond, OffsetSeconds, SpanSeconds,
+    TimeSpan,
+};
 use notion_sink::{DashboardPrepared, PageMade, SummaryLines, ViewCounts, label_shape};
 
 use crate::account_guard::{AccountNumbers, Mention, Origin, Shape, guard_shape};
 use crate::toss::Failure;
+use crate::toss_records::kst_instant;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum AccountState {
@@ -65,6 +70,13 @@ impl Line {
     fn figure(self, value: Option<&DecimalText>, unit: &str) -> Self {
         match value {
             Some(found) => self.structured(found.as_str()).free(unit),
+            None => self.free(MISSING),
+        }
+    }
+
+    fn shown(self, value: Option<String>) -> Self {
+        match value {
+            Some(found) => self.structured(&found),
             None => self.free(MISSING),
         }
     }
@@ -136,15 +148,25 @@ fn figures(record: &AccountSummary) -> [Line; 3] {
         .free(" · HHI ")
         .figure(record.hhi.as_ref(), "")
         .free(" · 실효 종목 수 ")
-        .figure(record.effective_holdings.as_ref(), "")
+        .shown(
+            record
+                .effective_holdings
+                .as_ref()
+                .map(|value| two_places(value.as_str())),
+        )
         .free(" · 최대 섹터 비중(보유 대비) ")
         .figure(record.max_sector_weight.as_ref(), "%");
     let rate = match (&record.fx_rate, &record.fx_as_of) {
-        (Some(found), Some(at)) => Line::default()
-            .free("환율 ")
-            .structured(found.as_str())
-            .free("원 · 기준 ")
-            .structured(at.as_str()),
+        (Some(found), Some(at)) => {
+            let shown = Line::default()
+                .free("환율 ")
+                .structured(found.as_str())
+                .free("원 · 기준 ");
+            match kst_minute(at.as_str()) {
+                Some(local) => shown.structured(&local).free(" (KST)"),
+                None => shown.structured(at.as_str()),
+            }
+        }
         (Some(found), None) => Line::default()
             .free("환율 ")
             .structured(found.as_str())
@@ -171,10 +193,91 @@ fn latest(records: &[CollectRecord]) -> BTreeMap<String, &AccountSummary> {
     found
 }
 
-fn synced_text(at: &str) -> Option<String> {
-    let (date, rest) = at.split_once('T')?;
-    let time = rest.strip_suffix("+09:00")?;
-    Some(format!("{date} {time}"))
+fn zone_seconds(zone: &str) -> Option<i32> {
+    let (hour, minute) = zone.split_once(':')?;
+    let hours = hour.parse::<i32>().ok()?.checked_mul(3_600)?;
+    hours.checked_add(minute.parse::<i32>().ok()?.checked_mul(60)?)
+}
+
+fn clock_seconds(clock: &str) -> Option<u64> {
+    let mut parts = clock.split(':');
+    let (Some(hour), Some(minute), Some(second), None) =
+        (parts.next(), parts.next(), parts.next(), parts.next())
+    else {
+        return None;
+    };
+    let whole = second
+        .split_once('.')
+        .map_or(second, |(whole, _fraction)| whole);
+    let hours = hour.parse::<u64>().ok()?.checked_mul(3_600)?;
+    let minutes = minute.parse::<u64>().ok()?.checked_mul(60)?;
+    hours
+        .checked_add(minutes)?
+        .checked_add(whole.parse::<u64>().ok()?)
+}
+
+fn calendar(date: &str) -> Option<CalendarDate> {
+    let mut parts = date.split('-');
+    let (Some(year), Some(month), Some(day), None) =
+        (parts.next(), parts.next(), parts.next(), parts.next())
+    else {
+        return None;
+    };
+    CalendarDate::from_parts(
+        CalendarYear::new(year.parse().ok()?),
+        MonthNumber::new(month.parse().ok()?),
+        DayNumber::new(day.parse().ok()?),
+    )
+    .ok()
+}
+
+fn kst_minute(instant: &str) -> Option<String> {
+    let (date, rest) = instant.split_once('T')?;
+    let (clock, offset) = if let Some(clock) = rest.strip_suffix('Z') {
+        (clock, 0_i32)
+    } else if let Some((clock, zone)) = rest.rsplit_once('+') {
+        (clock, zone_seconds(zone)?)
+    } else {
+        let (clock, zone) = rest.rsplit_once('-')?;
+        (clock, zone_seconds(zone)?.checked_neg()?)
+    };
+    let span =
+        TimeSpan::try_new(SpanSeconds::new(clock_seconds(clock)?), Nanosecond::new(0)).ok()?;
+    let at = calendar(date)?
+        .start_at_offset(OffsetSeconds::new(offset))
+        .ok()?
+        .checked_add(span)
+        .ok()?;
+    let local = kst_instant(at)?;
+    let (day, time) = local.split_once('T')?;
+    Some(format!("{day} {}", time.get(..5)?))
+}
+
+fn two_places(value: &str) -> String {
+    let (sign, digits) = value
+        .strip_prefix('-')
+        .map_or(("", value), |rest| ("-", rest));
+    let Some((whole, fraction)) = digits.split_once('.') else {
+        return value.to_owned();
+    };
+    let rounded = fraction
+        .get(..2)
+        .zip(fraction.get(2..3))
+        .and_then(|(kept, next)| {
+            let joined = format!("{whole}{kept}").parse::<u128>().ok()?;
+            if next.parse::<u8>().ok()? >= 5 {
+                joined.checked_add(1)
+            } else {
+                Some(joined)
+            }
+        });
+    let parts = rounded
+        .filter(|_joined| fraction.bytes().all(|byte| byte.is_ascii_digit()))
+        .and_then(|hundredths| Some((hundredths.checked_div(100)?, hundredths.checked_rem(100)?)));
+    match parts {
+        Some((units, cents)) => format!("{sign}{units}.{cents:02}"),
+        None => value.to_owned(),
+    }
 }
 
 fn lines(records: &[CollectRecord], states: &AccountStates, synced: &str) -> Vec<Line> {
@@ -203,7 +306,7 @@ pub(crate) fn summary_lines(
     guard: Option<&AccountNumbers>,
 ) -> Result<SummaryLines, Held> {
     let numbers = guard.ok_or(Held::Unshaped)?;
-    let synced = synced_text(synced_at).ok_or(Held::Unshaped)?;
+    let synced = kst_minute(synced_at).ok_or(Held::Unshaped)?;
     let built = lines(records, states, &synced);
     let pieces = built
         .iter()
@@ -307,7 +410,7 @@ mod tests {
 
     use application::CollectRecord;
 
-    use super::{AccountState, AccountStates, Held, summary_lines};
+    use super::{AccountState, AccountStates, Held, kst_minute, summary_lines, two_places};
     use crate::account_guard::AccountNumbers;
     use crate::records::parse_line;
     use crate::toss::Failure;
@@ -316,7 +419,7 @@ mod tests {
 
     fn record(total: &str) -> CollectRecord {
         let line = format!(
-            "{{\"kind\":\"account_summary\",\"date\":\"2026-03-26\",\"account\":\"계좌 1\",\"total_market_value_krw\":\"1440000\",\"cash_krw\":\"5000000\",\"total_assets_krw\":\"{total}\",\"unrealized_pnl_krw\":\"140000\",\"return_rate\":\"10.77\",\"max_sector_weight\":\"100\",\"hhi\":\"0.5\",\"effective_holdings\":\"2\",\"concentration\":\"쏠림\",\"fx_rate\":\"1350.5\",\"fx_as_of\":\"2026-03-26T09:00:00+09:00\",\"daily_pnl_krw\":\"20000\"}}"
+            "{{\"kind\":\"account_summary\",\"date\":\"2026-03-26\",\"account\":\"계좌 1\",\"total_market_value_krw\":\"1440000\",\"cash_krw\":\"5000000\",\"total_assets_krw\":\"{total}\",\"unrealized_pnl_krw\":\"140000\",\"return_rate\":\"10.77\",\"max_sector_weight\":\"100\",\"hhi\":\"0.5\",\"effective_holdings\":\"2.281128\",\"concentration\":\"쏠림\",\"fx_rate\":\"1350.5\",\"fx_as_of\":\"2026-03-26T09:00:00+09:00\",\"daily_pnl_krw\":\"20000\"}}"
         );
         parse_line(&line, 1).expect("record")
     }
@@ -341,11 +444,11 @@ mod tests {
         assert_eq!(
             lines.as_lines(),
             [
-                "마지막 동기화 2026-03-26 16:05:00 (KST)",
+                "마지막 동기화 2026-03-26 16:05 (KST)",
                 "계좌 1 · 2026-03-26 기준",
                 "총자산 6440000원 · 총평가금액 1440000원 · 주문 가능 현금 5000000원 · 오늘 손익 20000원 · 평가 손익 140000원 · 수익률 10.77%",
-                "쏠림 상태 쏠림 · HHI 0.5 · 실효 종목 수 2 · 최대 섹터 비중(보유 대비) 100%",
-                "환율 1350.5원 · 기준 2026-03-26T09:00:00+09:00",
+                "쏠림 상태 쏠림 · HHI 0.5 · 실효 종목 수 2.28 · 최대 섹터 비중(보유 대비) 100%",
+                "환율 1350.5원 · 기준 2026-03-26 09:00 (KST)",
             ]
         );
     }
@@ -381,7 +484,7 @@ mod tests {
         assert_eq!(
             lines.as_lines(),
             [
-                "마지막 동기화 2026-03-26 16:05:00 (KST)",
+                "마지막 동기화 2026-03-26 16:05 (KST)",
                 "계좌 1 · 이번 실행 갱신 못 함(환율 없음) · 앞 값 없음",
             ]
         );
@@ -410,5 +513,40 @@ mod tests {
             summary_lines(&records, &fresh, "2026-03-26 16:05", Some(&guard())).map(|_lines| ()),
             Err(Held::Unshaped)
         );
+    }
+
+    #[test]
+    fn instants_are_shown_to_the_minute_in_seoul_time() {
+        for (instant, shown) in [
+            ("2026-12-16T22:01:06+09:00", "2026-12-16 22:01"),
+            ("2026-12-16T13:01:06Z", "2026-12-16 22:01"),
+            ("2026-12-16T20:30:00.250-05:00", "2026-12-17 10:30"),
+            ("2026-12-31T23:59:59+09:00", "2026-12-31 23:59"),
+        ] {
+            assert_eq!(kst_minute(instant).as_deref(), Some(shown), "{instant}");
+        }
+        for broken in [
+            "2026-12-16 22:01",
+            "2026-13-16T22:01:06+09:00",
+            "2026-12-16T22:01+09:00",
+        ] {
+            assert_eq!(kst_minute(broken), None, "{broken}");
+        }
+    }
+
+    #[test]
+    fn long_fractions_are_shown_with_two_places() {
+        for (value, shown) in [
+            ("2.281128", "2.28"),
+            ("2.285", "2.29"),
+            ("9.999", "10.00"),
+            ("-1.005", "-1.01"),
+            ("2", "2"),
+            ("2.5", "2.5"),
+            ("2.50", "2.50"),
+            ("2.1x9", "2.1x9"),
+        ] {
+            assert_eq!(two_places(value), shown, "{value}");
+        }
     }
 }
