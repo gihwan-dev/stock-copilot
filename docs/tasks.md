@@ -520,6 +520,7 @@ O 묶음은 E와 함께 개발할 수 있다. 주문 기능 스위치는 처음�
 | SC-1a | 수집 도구 뼈대와 비밀값 경계 | `check-env`는 있음·없음만 출력, 비밀값 옵션 거부, `EnvSecretStore`는 메모리에만 저장, 의존 폐포에 주문·키체인·AI 크레이트 없음(arch-check), Antigravity 훅이 `stock-collect` 실행(`secret run` 경유 포함)을 막음 | - |
 | SC-1b | 토스 조회 수집 | 보유, 계좌, 거래 내역, 시세·일봉, 종목 마스터, 시장 달력을 JSONL로. 토스는 GET만, 계좌번호는 출력·저장하지 않음 | SC-1a |
 | SC-1c | 공시·뉴스·거시 수집 | `CollectFeed` 재사용, 로컬 상태로 재실행 시 새 항목 0건 | SC-1a |
+| SC-1c2 | KIND 500건 상한 경고를 실제로 빠졌을 수 있을 때만 | 상한 응답이 최신순이고 꼬리 분보다 늦은 항목이 이전 실행 저장분과 겹치면 상한 실패 아님, 그 밖(겹침 없음·첫 실행·순서 역전·저장분 읽기 실패)은 상한 실패. 2026-12-16 실측 근거를 ADR 초안에 | SC-1c |
 | SC-1d | 환율 응답 검증 실패 원인 수정 | `get_market_overview` FxRate `InvalidResponse(Validation)`·`MissingFx` 재현 시험과 수정. 고치기 전에는 미국 종목 원화 금액을 비움 | SC-1b |
 | SC-1e | 비중·손익·쏠림 계산 결과 | `domain`(`Allocation`, `ConcentrationStatus`)으로 계산, 대시보드용 출력 | SC-1b, SC-1d |
 | SC-H1 | `secret` 실행기와 실제 토스 도구의 하네스 빈틈(중요) | (1) 에이전트의 `secret get`·`secret run … -- printenv`류 비밀값 노출 차단 여부 결정과 강제. 샌드박스 안에서 `secret`이 키체인을 읽을 수 있는지 먼저 실측 (2) `secret run … -- rm <보호 파일>`·`-- python3 -c`처럼 `secret`으로 감싸 공용 bash 가드의 보호 경로·인라인 코드 검사를 피하는 경로 차단(공용 `.claude/hooks/lib`) (3) Claude·Codex 훅에도 `stock-collect`·`toss-smoke`·`broker-toss-trade` 실행 차단 추가 (4) `just known-gaps` 등록. SC-1a 리뷰 1~3회차 비판에서 확정 | SC-1a |
