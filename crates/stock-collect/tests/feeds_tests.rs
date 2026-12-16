@@ -1277,12 +1277,21 @@ mod tests {
         let items = numbers
             .iter()
             .map(|index| {
+                let minutes = index
+                    .checked_div(3)
+                    .and_then(|step| step.checked_add(240))
+                    .expect("minutes");
                 [
                     "<item><title><![CDATA[[유]가나 기타경영사항]]></title><link>",
                     base,
                     "&amp;acptno=2026120901",
                     &format!("{index:04}"),
-                    "</link><pubDate>Wed, 09 Dec 2026 09:40:00 +0900</pubDate><author>가나</author><category>공정공시</category></item>",
+                    &format!(
+                        "</link><pubDate>Wed, 09 Dec 2026 {:02}:{:02}:00 +0900</pubDate>",
+                        minutes.checked_div(60).expect("hour"),
+                        minutes.checked_rem(60).expect("minute")
+                    ),
+                    "<author>가나</author><category>공정공시</category></item>",
                 ]
                 .concat()
             })
@@ -1294,6 +1303,10 @@ mod tests {
             "</channel></rss>",
         ]
         .concat()
+    }
+
+    fn newest_first(numbers: std::ops::Range<usize>) -> Vec<usize> {
+        numbers.rev().collect()
     }
 
     fn kind_status(setup: &Setup) -> Value {
@@ -1314,7 +1327,7 @@ mod tests {
         setup.route(KIND_PATH, None, reply(&kind_items(500)));
         assert_eq!(setup.run(KEYED).exit, CollectExit::LoadPartiallyFailed);
         assert_eq!(kind_status(&setup)["state"], "unavailable");
-        let later: Vec<usize> = (444..944).collect();
+        let later = newest_first(444..944);
         setup.route(KIND_PATH, None, reply(&kind_numbered(&later)));
         setup.time.advance(600);
         let started = BASE_SECONDS + setup.time.waited_seconds();
@@ -1334,10 +1347,10 @@ mod tests {
     #[test]
     fn kind_at_its_page_size_overlapping_only_one_saved_item_is_not_a_cap_failure() {
         let setup = Setup::new("kind-cap-one");
-        let first: Vec<usize> = (0..10).collect();
+        let first = newest_first(0..10);
         setup.route(KIND_PATH, None, reply(&kind_numbered(&first)));
         assert_eq!(setup.run(KEYED).exit, CollectExit::Success);
-        let later: Vec<usize> = (9..509).collect();
+        let later = newest_first(9..509);
         setup.route(KIND_PATH, None, reply(&kind_numbered(&later)));
         let outcome = setup.run(KEYED);
         assert_eq!(
@@ -1353,7 +1366,7 @@ mod tests {
         setup.route(KIND_PATH, None, reply(&kind_items(499)));
         assert_eq!(setup.run(KEYED).exit, CollectExit::Success);
         assert_eq!(kind_status(&setup)["state"], "healthy");
-        let later: Vec<usize> = (499..999).collect();
+        let later = newest_first(499..999);
         setup.route(KIND_PATH, None, reply(&kind_numbered(&later)));
         setup.time.advance(600);
         let outcome = setup.run(KEYED);
@@ -1385,7 +1398,7 @@ mod tests {
     #[test]
     fn kind_repeating_its_own_items_in_one_capped_response_is_still_a_cap_failure() {
         let setup = Setup::new("kind-cap-self");
-        let doubled: Vec<usize> = (0..250).chain(0..250).collect();
+        let doubled: Vec<usize> = (0..250).rev().flat_map(|index| [index, index]).collect();
         setup.route(KIND_PATH, None, reply(&kind_numbered(&doubled)));
         let outcome = setup.run(KEYED);
         assert_eq!(
@@ -1408,7 +1421,7 @@ mod tests {
             b"not json\n",
         )
         .expect("damage");
-        let later: Vec<usize> = (5..505).collect();
+        let later = newest_first(5..505);
         setup.route(KIND_PATH, None, reply(&kind_numbered(&later)));
         let outcome = setup.run(KEYED);
         assert_eq!(
@@ -1420,12 +1433,74 @@ mod tests {
     }
 
     #[test]
+    fn kind_at_its_page_size_in_oldest_first_order_is_a_cap_failure_even_when_it_overlaps() {
+        let setup = Setup::new("kind-cap-oldest-first");
+        setup.route(KIND_PATH, None, reply(&kind_items(10)));
+        assert_eq!(setup.run(KEYED).exit, CollectExit::Success);
+        let later: Vec<usize> = (5..505).collect();
+        setup.route(KIND_PATH, None, reply(&kind_numbered(&later)));
+        let outcome = setup.run(KEYED);
+        assert_eq!(
+            line(&outcome, "KindDisclosure"),
+            "KindDisclosure: 새 항목 495, 건너뜀 5, 실패 상한 도달 가능 누락"
+        );
+        assert_eq!(outcome.exit, CollectExit::LoadPartiallyFailed);
+    }
+
+    #[test]
+    fn kind_at_its_page_size_with_one_later_item_out_of_order_is_a_cap_failure() {
+        let setup = Setup::new("kind-cap-one-out");
+        setup.route(KIND_PATH, None, reply(&kind_items(10)));
+        assert_eq!(setup.run(KEYED).exit, CollectExit::Success);
+        let mut later = newest_first(5..505);
+        later.swap(0, 499);
+        setup.route(KIND_PATH, None, reply(&kind_numbered(&later)));
+        let outcome = setup.run(KEYED);
+        assert_eq!(
+            line(&outcome, "KindDisclosure"),
+            "KindDisclosure: 새 항목 495, 건너뜀 5, 실패 상한 도달 가능 누락"
+        );
+    }
+
+    #[test]
+    fn kind_at_its_page_size_without_any_time_is_a_cap_failure() {
+        let setup = Setup::new("kind-cap-timeless");
+        let timeless =
+            kind_items(500).replace("<pubDate>Wed, 09 Dec 2026 09:40:00 +0900</pubDate>", "");
+        setup.route(KIND_PATH, None, reply(&timeless));
+        let outcome = setup.run(KEYED);
+        assert_eq!(
+            line(&outcome, "KindDisclosure"),
+            "KindDisclosure: 새 항목 0, 건너뜀 500, 시각 없음 500, 실패 상한 도달 가능 누락"
+        );
+        assert_eq!(outcome.exit, CollectExit::LoadPartiallyFailed);
+    }
+
+    #[test]
+    fn kind_at_its_page_size_is_a_cap_failure_when_saved_keys_cannot_be_read() {
+        let setup = Setup::new("kind-cap-unreadable");
+        setup.route(KIND_PATH, None, reply(&kind_items(10)));
+        assert_eq!(setup.run(KEYED).exit, CollectExit::Success);
+        let file = setup.out_dir().join("disclosure.jsonl");
+        std::fs::remove_file(&file).expect("remove");
+        std::fs::create_dir_all(&file).expect("blocker");
+        let later = newest_first(5..505);
+        setup.route(KIND_PATH, None, reply(&kind_numbered(&later)));
+        let outcome = setup.run(KEYED);
+        assert_eq!(
+            line(&outcome, "KindDisclosure"),
+            "KindDisclosure: 받음 500, 건너뜀 0, 실패 상한 도달 가능 누락·저장 실패"
+        );
+        assert_eq!(outcome.exit, CollectExit::LoadPartiallyFailed);
+    }
+
+    #[test]
     fn kind_overlap_is_found_from_saved_disclosures_when_the_state_file_is_lost() {
         let setup = Setup::new("kind-cap-lost-state");
         setup.route(KIND_PATH, None, reply(&kind_items(10)));
         assert_eq!(setup.run(KEYED).exit, CollectExit::Success);
         std::fs::remove_file(setup.out_dir().join("state.json")).expect("remove");
-        let later: Vec<usize> = (5..505).collect();
+        let later = newest_first(5..505);
         setup.route(KIND_PATH, None, reply(&kind_numbered(&later)));
         let outcome = setup.run(KEYED);
         assert_eq!(
@@ -1446,7 +1521,7 @@ mod tests {
                 .read("disclosure.jsonl")
                 .contains("\"id\":\"20261209010001\"")
         );
-        let later: Vec<usize> = (0..500).collect();
+        let later = newest_first(0..500);
         setup.route(KIND_PATH, None, reply(&kind_numbered(&later)));
         let outcome = setup.run(KEYED);
         assert_eq!(

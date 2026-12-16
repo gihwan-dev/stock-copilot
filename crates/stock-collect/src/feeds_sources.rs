@@ -7,13 +7,14 @@ use application::{
     Retention,
 };
 use domain::{
-    CalendarDate, DartReceiptNo, Disclosure, DisclosureSource, NormalizedUrl, ReceiptNo,
+    CalendarDate, DartReceiptNo, Disclosure, DisclosureSource, NormalizedUrl, ReceiptNo, Timestamp,
     UntrustedText,
 };
 use sources::{
-    DartDisclosureClient, DartDisclosurePage, HttpDataSource, KindFetchWindow, KindRejection,
-    ParsedFeedItem, SourceFetch, SourceFetchOutcome, SourceHttpClient, SourcePayload,
-    SourceRegistry, explain_kind_rss, http_error_to_information, http_status_to_error, parse_feed,
+    DartDisclosureClient, DartDisclosurePage, HttpDataSource, KindDisclosureEntry, KindFetchWindow,
+    KindRejection, ParsedFeedItem, SourceFetch, SourceFetchOutcome, SourceHttpClient,
+    SourcePayload, SourceRegistry, explain_kind_rss, http_error_to_information,
+    http_status_to_error, parse_feed,
 };
 
 use crate::feeds_budget::Allowance;
@@ -168,6 +169,30 @@ pub(crate) async fn fetched(
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Order {
+    NewestFirst,
+    Mixed,
+}
+
+fn order(times: impl Iterator<Item = PublicationTime>) -> Order {
+    let known: Vec<Timestamp> = times
+        .filter_map(|time| match time {
+            PublicationTime::Known(at) => Some(at),
+            PublicationTime::NotProvided => None,
+        })
+        .collect();
+    if known
+        .iter()
+        .zip(known.iter().skip(1))
+        .all(|(earlier, later)| earlier >= later)
+    {
+        Order::NewestFirst
+    } else {
+        Order::Mixed
+    }
+}
+
 #[derive(Debug)]
 pub(crate) struct KindFeed<'a> {
     pub(crate) client: &'a SourceHttpClient,
@@ -196,7 +221,10 @@ impl NewsFeed for KindFeed<'_> {
         }
         self.sidecar.note(FeedNote::Unreadable, report.skipped);
         if report.entries.len().saturating_add(report.skipped) >= usize::from(window.page_size()) {
-            self.sidecar.reach();
+            match order(report.entries.iter().map(KindDisclosureEntry::published_at)) {
+                Order::NewestFirst => self.sidecar.reach(),
+                Order::Mixed => self.sidecar.fail(FeedFailure::CapReached),
+            }
         }
         let now = self.client.now();
         let mut observations = Vec::new();
