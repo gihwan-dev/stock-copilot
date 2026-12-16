@@ -2,6 +2,16 @@ use serde_json::{Map, Value, json};
 
 const HIDDEN: &str = "<가림>";
 const HIDDEN_DIGITS: &str = "<숫자>";
+const HIDDEN_TEXT: &str = "<글자>";
+const SHOWN_TEXT_KEYS: [&str; 7] = [
+    "type",
+    "chart_type",
+    "property_id",
+    "property",
+    "aggregator",
+    "direction",
+    "group_by",
+];
 const SHORTEST_HIDDEN_RUN: usize = 6;
 
 #[derive(Debug, Clone)]
@@ -212,6 +222,22 @@ fn redacted(value: &Value) -> Value {
     }
 }
 
+fn managed_text(value: &Value, key: &str) -> Value {
+    match value {
+        Value::Object(fields) => Value::Object(
+            fields
+                .iter()
+                .map(|(inner_key, inner)| (inner_key.clone(), managed_text(inner, inner_key)))
+                .collect::<Map<String, Value>>(),
+        ),
+        Value::Array(items) => {
+            Value::Array(items.iter().map(|item| managed_text(item, key)).collect())
+        }
+        Value::String(_) if !SHOWN_TEXT_KEYS.contains(&key) => json!(HIDDEN_TEXT),
+        Value::String(_) | Value::Number(_) | Value::Null | Value::Bool(_) => value.clone(),
+    }
+}
+
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct NoteHead<'note> {
     pub(crate) name: &'note str,
@@ -221,10 +247,13 @@ pub(crate) struct NoteHead<'note> {
 
 pub(crate) fn note(head: NoteHead<'_>, checks: &[Value], view: Option<&Value>) -> String {
     let response = view.map(|found| {
-        json!({
-            "configuration": found.get("configuration"),
-            "sorts": found.get("sorts"),
-        })
+        managed_text(
+            &json!({
+                "configuration": found.get("configuration"),
+                "sorts": found.get("sorts"),
+            }),
+            "",
+        )
     });
     redacted(&json!({
         "name": head.name,
@@ -310,10 +339,46 @@ mod tests {
         };
         let written = note(head, &judge(&view, &checks).1, Some(&view));
         assert!(written.contains("fk%5EY"), "{written}");
-        assert!(written.contains("메모 <숫자>"), "{written}");
+        assert!(written.contains("\"label\":\"<글자>\""), "{written}");
         assert!(written.contains("\"limit\":\"<숫자>\""), "{written}");
-        for hidden in ["98765437731", "0123456789abcdef", "01234567-89ab", "short"] {
+        for hidden in [
+            "98765437731",
+            "0123456789abcdef",
+            "01234567-89ab",
+            "short",
+            "메모",
+        ] {
             assert!(!written.contains(hidden), "{hidden}: {written}");
+        }
+    }
+
+    #[test]
+    fn free_text_in_the_view_settings_is_hidden_whole() {
+        let view = json!({
+            "configuration": {
+                "type": "chart", "chart_type": "donut", "caption": "계좌 987-65-437731",
+                "y_axis": { "aggregator": "sum", "property_id": "fk%5EY" },
+            },
+            "sorts": [{ "property": "결제 처리 시각", "direction": "descending" }],
+        });
+        let head = NoteHead {
+            name: "종목별 비중",
+            kind: "chart",
+            result: "same",
+        };
+        let written = note(head, &[], Some(&view));
+        for hidden in ["987", "437731", "계좌"] {
+            assert!(!written.contains(hidden), "{hidden}: {written}");
+        }
+        for shown in [
+            "donut",
+            "sum",
+            "fk%5EY",
+            "결제 처리 시각",
+            "descending",
+            "<글자>",
+        ] {
+            assert!(written.contains(shown), "{shown}: {written}");
         }
     }
 
