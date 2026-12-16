@@ -13,8 +13,8 @@ mod tests {
     use broker_toss::{RequestWait, TossEndpoint};
     use domain::{Nanosecond, OffsetSeconds, Timestamp, UnixSeconds};
     use notion_sink::{
-        KEY_PROPERTY, LEGACY_TRADE_TIME_PROPERTY, NotionEndpoint, PaceClock, TRADE_TIME_PROPERTY,
-        column_names,
+        LEGACY_TRADE_TIME_PROPERTY, NotionEndpoint, PaceClock, TRADE_TIME_PROPERTY, column_names,
+        column_schema,
     };
     use serde_json::{Map, Value, json};
     use sources::{SourceEndpoint, SourceWait};
@@ -1378,11 +1378,7 @@ mod tests {
             } else {
                 name
             };
-            let kind = if name == KEY_PROPERTY {
-                json!({"title": {}})
-            } else {
-                json!({"rich_text": {}})
-            };
+            let kind = column_schema(application::SinkTable::Transactions, name).expect("kind");
             schema.insert(String::from(shown), kind);
         }
         setup
@@ -1582,10 +1578,9 @@ mod tests {
             let (shown, kind) = match name {
                 TRADE_TIME_PROPERTY => (
                     LEGACY_TRADE_TIME_PROPERTY,
-                    json!({"id": "fk%5EY", "rich_text": {}}),
+                    json!({"id": "fk%5EY", "date": {}}),
                 ),
-                KEY_PROPERTY => (name, json!({"title": {}})),
-                _ => (name, json!({"rich_text": {}})),
+                _ => (name, transaction_kind(name)),
             };
             schema.insert(String::from(shown), kind);
         }
@@ -1870,13 +1865,16 @@ mod tests {
             && !seen.path.ends_with("/query")
     }
 
+    fn transaction_kind(name: &str) -> Value {
+        column_schema(application::SinkTable::Transactions, name).expect("kind")
+    }
+
     fn legacy_trade_schema() -> Value {
         let mut schema = Map::new();
         for name in column_names(application::SinkTable::Transactions) {
             let (shown, kind) = match name {
-                TRADE_TIME_PROPERTY => (LEGACY_TRADE_TIME_PROPERTY, json!({"rich_text": {}})),
-                KEY_PROPERTY => (name, json!({"title": {}})),
-                _ => (name, json!({"rich_text": {}})),
+                TRADE_TIME_PROPERTY => (LEGACY_TRADE_TIME_PROPERTY, json!({"date": {}})),
+                _ => (name, transaction_kind(name)),
             };
             schema.insert(String::from(shown), kind);
         }

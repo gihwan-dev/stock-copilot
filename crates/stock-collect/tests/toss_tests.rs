@@ -340,7 +340,7 @@ mod tests {
             None,
             ok(&json!({"result": {"baseCurrency": "USD", "quoteCurrency": "KRW", "rate": "1351", "midRate": "1350.5",
                 "basisPoint": "0", "rateChangeType": "UP",
-                "validFrom": "2026-03-26T09:00:00+09:00", "validUntil": "2026-03-27T09:00:00+09:00"}})),
+                "validFrom": "2026-03-25T16:00:00+09:00", "validUntil": "2026-03-26T16:00:00+09:00"}})),
         );
     }
 

@@ -13,7 +13,7 @@ mod tests {
     use notion_sink::{
         KEY_PROPERTY, LEGACY_TRADE_TIME_PROPERTY, NotionEndpoint, NotionPageId, NotionPages,
         NotionSink, NotionToken, OutgoingText, PaceClock, TRADE_TIME_PROPERTY, TextShape,
-        code_shape, column_names, label_shape, outgoing_texts,
+        code_shape, column_names, column_schema, label_shape, outgoing_texts,
     };
     use serde_json::{Map, Value, json};
     use testkit::{FakeNotion, FakeNotionFault, FakeNotionRequest, FakeTrash};
@@ -143,11 +143,7 @@ mod tests {
             } else {
                 name
             };
-            let kind = if name == KEY_PROPERTY {
-                json!({"title": {}})
-            } else {
-                json!({"rich_text": {}})
-            };
+            let kind = column_schema(SinkTable::Transactions, name).expect("kind");
             schema.insert(String::from(shown), kind);
         }
         Value::Object(schema)
@@ -399,7 +395,7 @@ mod tests {
 
     fn encoded_legacy_schema() -> Value {
         let mut schema = legacy_trade_schema();
-        schema[LEGACY_TRADE_TIME_PROPERTY] = json!({"id": "fk%5EY", "rich_text": {}});
+        schema[LEGACY_TRADE_TIME_PROPERTY] = json!({"id": "fk%5EY", "date": {}});
         schema
     }
 
@@ -465,7 +461,7 @@ mod tests {
 
     fn both_columns_schema() -> Value {
         let mut schema = legacy_trade_schema();
-        schema[TRADE_TIME_PROPERTY] = json!({"rich_text": {}});
+        schema[TRADE_TIME_PROPERTY] = json!({"date": {}});
         schema
     }
 
