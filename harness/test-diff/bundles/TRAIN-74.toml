@@ -1,0 +1,12 @@
+task = "TRAIN-74"
+base_commit = "e26807eb3a00e7278d8183e2550718c485629b51"
+merge_head = "19922186cff99367df842af628aa069c966e1588"
+reason = "H-72(PR #129): 가짜 codex 스크립트가 공급자의 처음 요청 네 줄을 읽은 뒤 응답하고 입력이 닫힐 때까지 기다리도록 read 줄만 더했다. 간헐 실패(쓰기 전 스크립트 종료로 EPIPE) 원인 제거이며 단언·시간·재시도는 그대로다. 사용자 허용(2026-12-18, 이 테스트 파일 하나). 독립 리뷰·비판 1회차(docs/reviews/H-72.md)에서 약화 없음 확인."
+findings = [
+  "test-diff:modified:ai-codex::cli_version_source tests::codex_provider_records_cli_version_from_thread_start",
+]
+
+[[file]]
+path = "crates/adapters/ai-codex/tests/cli_version_source.rs"
+before_sha256 = "0e9cb641afb212b8a5211ee1ddff8edc9c01a899c86893f12dfc139ddece887b"
+after_sha256 = "818e217d184f0e3729cc2cb79a78f7cc935c6d143e28c18d6eaae6a7fc388230"
