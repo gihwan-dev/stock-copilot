@@ -36,7 +36,7 @@
   ".claude/hooks/post-edit.mjs": "620d7f27a8ef4aa5b5fe994ecf9c38a68a0ab8957956554dc4344539ca402b7e",
   ".claude/hooks/reviewer-stop.mjs": "3e0938a7a570e6962b964a0f85fe97df5733f49585a852296851355f23dc82b9",
   ".claude/hooks/subagent-start.mjs": "1a7e0742a7bdafcd8c576fe5e00fab4514a7a175b99d93c8f9706e3c6378eeea",
-  ".codex/config.toml": "55bb7ceda6eab220c1f533c089d650f479955ad83b26e38aa7c186f631439df0",
+  ".codex/config.toml": "bed178730ba12a3a5f87135cb4038480c9323d5de4064b9d957d22765586e99e",
   ".codex/hooks.json": "1f46f13202edd74c43db270d4f14dd160ec96c8c5374a77f1c967813e991aa76",
   "crates/testkit-ports/src/lib.rs": "793bfb67364d6b88e768b8f087a04e0e6352680b51feb9ccbe0d2ea30737241a",
   "crates/testkit-ports/src/script.rs": "d0d8ac1f007d6b7ed2564cf78f6d2e9ed510e8f6dc908855546d35265b32aa08",
@@ -87,6 +87,6 @@
   "harness/codex-hooks/tests/session-r1.test.mjs": "b6e8ba88975c4156bcebb45f4c71bd7ae7ff8df1387ecfc59e4edd76194e5c5b",
   "harness/codex-hooks/tests/t3-r1.test.mjs": "bd668b911941821acb1736b8859beb316624d33b93df5f5334a3d1ced61144ab",
   "harness/codex-regression/run.mjs": "275cb59066721e2a6b35367e63a8ddf5e235a6c90a34e062ea67838fc7ddbc54",
-  "harness/sandbox/lock-fragment.json": "28015ec1b696a1009151c37e97afbec0bd62c35bfd537ce46fb0a4a0c56d822f",
+  "harness/sandbox/lock-fragment.json": "2effdb33bfb6649d481e21b3d4ba3e80d120a81a2c52e0c41f5cd9387d51ce15",
   "harness/toolchain/pnpm.mjs": "f5f5269bb302000c1bd2c13fa1026ab88a60f1e7c7b7618fb7f431caafd2fbfd"
 }

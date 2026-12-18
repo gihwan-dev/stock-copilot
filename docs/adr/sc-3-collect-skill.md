@@ -1,0 +1,28 @@
+# ADR 초안: SC-3 Claude Code 스킬 `stock-collect`와 실행 보고(`last_sync.json`, `report`)
+
+- 상태: 초안 (SC-3, 번호 미부여)
+- 기준 커밋: `e26807eb`
+- 관련: ADR 0272 3단계, `sc-2b-collect-to-notion.md`, `sc-2c-notion-dashboard.md`
+
+## 결정
+
+| 결정 | 근거 | 버린 대안 |
+|---|---|---|
+| `sync`는 시작 전 확인(노션 토큰 5·설정 6·실행 환경 10·토스 키 5)을 통과한 뒤 이전 보고를 지우고, 끝날 때(종료 0·4·9 어느 것이든) 실행 보고 JSON 하나를 쓴다. 기본 위치는 `~/.local/state/stock-collect/last_sync.json`, `--report <경로>`로 바꾼다(테스트용). 같은 폴더의 `.<이름>.writing`에 쓰고 `sync_all` 뒤 `rename`한다. 실패하면 임시 파일을 지우고 표준 오류에 `실행 보고(last_sync.json)를 쓰지 못했습니다. 종료 코드와 위 출력은 그대로입니다.` 한 줄을 남기며 종료 코드는 바꾸지 않는다 | 스킬과 3.5단계 평가가 사람용 문장을 다시 읽지 않고 같은 값을 받는다. 시작할 때 이전 보고를 지우므로 쓰기에 실패해도 낡은 보고가 이번 결과처럼 보이지 않는다(`report`가 15) | 표준 출력을 JSON으로 바꾸기(기존 정확 일치 테스트·사람 사용 깨짐), 표준 출력 다시 읽기(문장 형식에 묶임), 보고 실패를 종료 코드에 반영 |
+| 보고 값은 각 단계가 표준 출력 줄을 만드는 같은 구조체에서 가져온다. 토스 `Line`, 공시·뉴스 `Line`(소스 이름·새 항목 또는 받음·건너뜀·비고 수·실패·쉼 사유와 비고), 노션 `PreparedTables`, 적재 `LoadReport`(계좌번호 일치·읽지 못한 줄을 더한 뒤의 것)와 그 합계, 대시보드 `note`. 각 소스 항목에는 표준 출력 줄 그대로인 `line`도 둔다. 실패 사유 목록 `failure_reasons`는 `sync`가 표준 오류에 쓴 줄을 그대로 모은다 | 건수가 표준 출력과 어긋날 수 없다. 실패 문장을 새로 만들지 않는다 | 단계마다 새 집계(중복 계산) |
+| 형식(판 1): `version`, `target`(`test`·`data`), `started_at`·`finished_at`(KST `YYYY-MM-DDTHH:MM:SS+09:00`, 시계를 못 읽으면 null), `exit`{`code`,`name`(영문 열거 이름),`meaning`(한국어 한 줄)}, `toss`{`exit`,`sources`}, `feeds`{`state`(`ran`·`skipped_account_check`),`exit`,`sources`,`repairs`}, `notion`{`state`,`prepare`{`exit`,`tables`{`created`,`existing`,`renamed`,`added`}\|null},`load`{`exit`,`tables`,`total`,`unreadable`[{`file`,`count`}],`held_back_account_match`}\|null,`dashboard`{`line`,`block`,`views`{`created`,`updated`,`removed`}\|null}\|null}, `failure_reasons`, `account_check`(`checked`·`unavailable`), `redacted`. 소스 항목은 {`source`,`line`,`added`,`received`,`skipped`,`notes`[{`label`,`count`}],`failures`,`remarks`} | 단계별 종료 코드를 두어 토스 잠금 확인 불가(12)를 `sync` 전체 코드(9)와 따로 알 수 있다 | 전체 코드만 기록(12가 9에 묻힘) |
+| 금액·보유 종목·계좌 이름표·노션 페이지 ID·토큰·계좌번호는 넣지 않는다(건수와 프로그램이 만든 문장만). 쓰기 전에 보고의 모든 문자열을 `AccountNumbers`로 본다. 시각 두 칸은 구조 칸, 나머지는 자유 글자 칸이고 출처는 토스(끝 4자리까지 보는 가장 넓은 규칙)다. 걸린 문자열은 `가림: 계좌번호로 보이는 숫자가 있어 지움`으로 바꾸고 `redacted`에 수를 센다. 숫자 값(건수)은 보지 않는다 | SC-2b 칸 규칙을 그대로 쓴다. 보고 파일도 저장소 밖 상태 폴더에 남으므로 같은 방어를 둔다 | 검사 생략(표준 오류 문장이 그대로 남음), 걸리면 보고 전체를 쓰지 않음(스킬이 실패 사유를 잃음) |
+| 검사기가 없는 실행(계좌 조회 실패·잠금 확인 불가)은 `account_check: "unavailable"`로 표시하고 가리지 않은 채 쓴다 | 이때 보고의 글자는 모두 프로그램이 만든 고정 문장과 실패 분류 이름이고, 같은 글자가 이미 표준 출력·오류로 나간다. 토스 응답 글자는 들어가지 않는다 | 보고를 쓰지 않음(스킬이 12를 알 수 없음) |
+| `stock-collect report [--report <경로>]`는 환경 변수·네트워크에 닿지 않고 보고를 읽어 형식(알 수 없는 칸 거부, 빠진 칸 거부, `version` 1)을 검사한 뒤 정규화한 JSON을 표준 출력에 낸다. 파일 없음 15(`ReportMissing`, 새 종료 코드), 읽기 실패·형식 틀림 7, 홈 폴더를 모르면 10, 출력 실패 4. 오류는 표준 오류 한 줄이다. 홈 폴더는 플랫폼의 `home()`(기본은 노션 실행 환경의 홈, 실행 파일은 `std::env::home_dir`)에서 얻는다 | 키 없이 마지막 결과를 볼 수 있다(`check-env`·도움말과 같은 경계) | 스킬이 파일을 직접 읽기(형식 검사 없음, 파일 열기 권한 필요) |
+| 스킬은 `.claude/skills/stock-collect/SKILL.md` 하나다. 일은 "수집 실행"(고정 명령으로 `sync` 뒤 `report`)과 "마지막 결과"(`report`만) 둘이다. 실행 줄은 `secret run toss-client-id=STOCK_COLLECT_TOSS_CLIENT_ID toss-client-secret=STOCK_COLLECT_TOSS_CLIENT_SECRET dart-api-key=STOCK_COLLECT_DART_API_KEY fred-api-key=STOCK_COLLECT_FRED_API_KEY notion-stock-collect=STOCK_COLLECT_NOTION_TOKEN -- ./target/release/stock-collect sync --target test`로 고정하고, `--target data`는 그 요청에서 사용자가 실제 페이지를 말했을 때만, `--app-stopped`는 보고의 `toss.exit.code`가 12일 때 사용자가 앱 종료를 확인한 뒤에만 붙인다. `sync` 종료 코드가 0·4·9가 아니면 `report`를 읽지 않는다(시작 전 멈춤이라 이전 보고다) | 스킬은 실행과 요약만 하는 얇은 껍데기(ADR 0272)이고, 비밀값을 쓰는 경로를 하나로 고정해 SC-H1의 "허용된 유일한 경로"가 되게 한다. `sync`는 잠금 확인 불가를 9로 내므로 단계 코드로 판단한다 | 스킬이 `--app-stopped`를 늘 붙이기(앱이 켜진 채 토큰 충돌), `sync` 전체 코드 12를 기다리기(나오지 않음) |
+| frontmatter `allowed-tools`는 와일드카드 없는 정확 일치 규칙 다섯 개다: 실행 줄 네 형태(test·data × `--app-stopped` 유무)와 `Bash(./target/release/stock-collect report)`. `disallowed-tools`로 `Edit`·`Write`·`NotebookEdit`를 막는다 | Claude Code 문서: `allowed-tools`는 "Tools Claude can temporarily use without asking permission once this skill is invoked"이고 문자열이나 YAML 목록을 받는다(<https://code.claude.com/docs/en/skills>). Bash 규칙은 "A rule with no `*` matches one exact command"이고, 복합 명령은 하위 명령마다 허용돼야 한다(`&&`, `\|\|`, `;`, `\|`, `\|&`, `&`, 줄바꿈)(<https://code.claude.com/docs/en/permissions>, Wildcard patterns·Compound commands). `disallowed-tools`는 "Tools whose calls Claude Code denies while this skill is active"(skills 문서) | `Bash(secret run * stock-collect sync *)`(문서상 `*`는 공백 포함 아무 글자라 `-- env`·다른 하위 명령까지 허용), `Bash(./target/release/stock-collect *)`(모든 하위 명령 허용) |
+| 하네스 시험 `harness/claude-hooks/tests/stock-collect-skill.test.mjs`가 (i) frontmatter 칸이 `name`·`description`·`allowed-tools`·`disallowed-tools`뿐이고 `allowed-tools`가 다섯 규칙과 정확히 같음, (ii) 본문 코드 블록이 기본 실행 줄과 `report` 줄 둘뿐이고 `secret `으로 시작하는 줄이 기본 실행 줄뿐임, (iii) 허용 규칙에 `*`·`secret get`·`env`·`sh -c`·`python`·셸 연산자·다른 하위 명령이 없음과 그 검사가 위반 예제를 잡음, (iv) 금지 문장이 본문에 남아 있음을 고정한다. `harness/claude-hooks/tests/*.test.mjs` 묶음이라 기존 `just check` 단계가 돈다 | 보호 경로(`.claude/skills/`) 변경을 하네스 쪽 시험으로 고정한다 | 시험 없음 |
+
+## 남은 일
+
+- `allowed-tools`는 허용(묻지 않음)만 하고 제한하지 않는다(skills 문서). 목록 밖 명령은 사용자의 권한 설정과 권한 모드가 정하므로, 스킬 밖 명령을 막는 것은 SC-H1(`secret` 실행기 노출 차단, 훅 검토)의 일이다. 자동 모드 분류기는 목록에 있는 명령도 막을 수 있다.
+- 정확 일치 규칙이 `secret run … -- …` 같은 긴 인자 줄에서 실제로 묻지 않고 실행되는지는 코디네이터의 실제 실행 확인에서 본다.
+- 보고 검사의 자유 글자·토스 출처 규칙은 실패 분류 이름이나 건수 줄의 숫자가 계좌 끝 4·5자리로 끝나면 그 줄을 가린다(오탐). 가린 수는 `redacted`로 드러난다.
+- 숫자 값(건수)은 검사하지 않는다. 건수가 계좌번호 앞·끝 6자리와 같아질 만큼 크지 않다는 전제다.
+- 스킬은 모델 자동 호출을 막지 않는다(`disable-model-invocation` 기본). 평가(3.5단계)에서 자연어 요청으로 부를 수 있게 하기 위해서다.
+- 3.5단계 평가 계정(`CLAUDE_CONFIG_DIR=~/.claude-stock-collect`)에서 프로젝트 스킬로 보이는지는 실제 실행으로 확인한다.
