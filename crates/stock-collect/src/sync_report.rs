@@ -546,3 +546,99 @@ pub(crate) fn show_report<Out: Write, Err: Write>(
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use application::SinkTarget;
+
+    use super::{
+        FeedsParts, NotionParts, REDACTED_TEXT, SourceEntry, StageState, SyncParts, SyncReport,
+    };
+    use crate::account_guard::AccountNumbers;
+    use crate::exit::CollectExit;
+
+    const ACCOUNT: &str = "98765437731";
+
+    fn source(name: &str, line: &str, failure: &str) -> SourceEntry {
+        SourceEntry {
+            source: name.to_owned(),
+            line: line.to_owned(),
+            added: Some(1),
+            received: None,
+            skipped: 0,
+            notes: Vec::new(),
+            failures: vec![failure.to_owned()],
+            remarks: Vec::new(),
+        }
+    }
+
+    fn parts(reasons: Vec<String>) -> SyncParts {
+        SyncParts {
+            target: SinkTarget::Test,
+            times: (
+                Some(String::from("2026-12-18T09:00:00+09:00")),
+                Some(String::from("2026-12-18T09:01:00+09:00")),
+            ),
+            exit: CollectExit::LoadPartiallyFailed,
+            toss: (
+                CollectExit::LoadPartiallyFailed,
+                vec![source(
+                    "보유 종목",
+                    "보유 종목: 새 항목 1, 건너뜀 0, 실패 계좌 987-65-437731",
+                    "서버 오류",
+                )],
+            ),
+            feeds: FeedsParts {
+                state: StageState::Ran,
+                exit: CollectExit::Success,
+                sources: vec![source("Hankyung", "Hankyung: 새 항목 1", "끝 37731")],
+                repairs: 0,
+            },
+            notion: NotionParts {
+                state: StageState::Ran,
+                prepare: None,
+                load: None,
+                dashboard: None,
+            },
+            failure_reasons: reasons,
+        }
+    }
+
+    #[test]
+    fn account_numbers_mixed_into_reasons_are_replaced_and_counted() {
+        let guard = AccountNumbers::from_numbers([ACCOUNT]).expect("guard");
+        let reasons = vec![
+            String::from("토스 계좌 98765437731 조회가 실패했습니다."),
+            String::from("메모 ９８７ㅡ６５ㅡ４３７７３１ 확인"),
+            String::from("노션 요청이 실패했습니다."),
+        ];
+        let report = SyncReport::assemble(parts(reasons), Some(&guard));
+        let text = serde_json::to_string(&report).expect("json");
+        for needle in ["437731", "987654", "37731", "987-65", "４３７７３１"] {
+            assert!(!text.contains(needle), "{needle} in {text}");
+        }
+        assert_eq!(report.redacted, 4);
+        assert_eq!(
+            report.failure_reasons,
+            vec![
+                REDACTED_TEXT.to_owned(),
+                REDACTED_TEXT.to_owned(),
+                String::from("노션 요청이 실패했습니다."),
+            ]
+        );
+        assert_eq!(
+            report.started_at.as_deref(),
+            Some("2026-12-18T09:00:00+09:00")
+        );
+    }
+
+    #[test]
+    fn a_report_without_a_guard_is_marked_unchecked_and_left_as_is() {
+        let reasons = vec![String::from("토스 계좌 98765437731 조회가 실패했습니다.")];
+        let report = SyncReport::assemble(parts(reasons.clone()), None);
+        assert_eq!(report.redacted, 0);
+        assert_eq!(report.failure_reasons, reasons);
+        let text = serde_json::to_string(&report).expect("json");
+        assert!(text.contains("\"account_check\":\"unavailable\""), "{text}");
+    }
+}
