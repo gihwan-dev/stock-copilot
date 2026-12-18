@@ -551,8 +551,12 @@ pub(crate) fn show_report<Out: Write, Err: Write>(
 mod tests {
     use application::SinkTarget;
 
+    use std::io::Write;
+    use std::path::Path;
+
     use super::{
-        FeedsParts, NotionParts, REDACTED_TEXT, SourceEntry, StageState, SyncParts, SyncReport,
+        FeedsParts, NotionParts, REDACTED_TEXT, Recorded, SourceEntry, StageState, SyncParts,
+        SyncReport, deliver, show_report,
     };
     use crate::account_guard::AccountNumbers;
     use crate::exit::CollectExit;
@@ -640,5 +644,71 @@ mod tests {
         assert_eq!(report.failure_reasons, reasons);
         let text = serde_json::to_string(&report).expect("json");
         assert!(text.contains("\"account_check\":\"unavailable\""), "{text}");
+    }
+
+    struct Refusing;
+
+    impl Write for Refusing {
+        fn write(&mut self, _buf: &[u8]) -> std::io::Result<usize> {
+            Err(std::io::Error::other("closed"))
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Err(std::io::Error::other("closed"))
+        }
+    }
+
+    #[test]
+    fn recorded_copies_what_it_passes_on_and_skips_blank_lines() {
+        let mut inner = Vec::new();
+        let mut recorded = Recorded::new(&mut inner);
+        writeln!(recorded, "첫 줄").expect("write");
+        writeln!(recorded, "  ").expect("write");
+        writeln!(recorded, "둘째 줄").expect("write");
+        recorded.flush().expect("flush");
+        assert_eq!(recorded.lines(), vec!["첫 줄", "둘째 줄"]);
+        assert_eq!(
+            String::from_utf8(inner).expect("utf8"),
+            "첫 줄\n  \n둘째 줄\n"
+        );
+        let mut refusing = Refusing;
+        let mut closed = Recorded::new(&mut refusing);
+        assert!(writeln!(closed, "x").is_err());
+        assert!(closed.flush().is_err());
+        assert_eq!(closed.lines(), Vec::<String>::new());
+    }
+
+    #[test]
+    fn a_report_without_a_place_or_name_is_announced_once() {
+        let report = SyncReport::assemble(parts(Vec::new()), None);
+        for path in [None, Some(Path::new("/"))] {
+            let mut err = Vec::new();
+            deliver(path, &report, &mut err);
+            let text = String::from_utf8(err).expect("utf8");
+            assert_eq!(text.lines().count(), 1, "{path:?}");
+            assert!(text.starts_with("실행 보고(last_sync.json)를 쓰지 못했습니다."));
+        }
+    }
+
+    #[test]
+    fn report_output_failures_exit_four() {
+        let dir = testkit::canonical_temp_dir()
+            .expect("temp")
+            .join(format!("stock-collect-report-unit-{}", std::process::id()));
+        let path = dir.join("last_sync.json");
+        let report = SyncReport::assemble(parts(Vec::new()), None);
+        let mut err = Vec::new();
+        deliver(Some(&path), &report, &mut err);
+        assert_eq!(err.len(), 0);
+        let mut shown_err = Vec::new();
+        let exit = show_report(Some(&path), &mut Refusing, &mut shown_err);
+        assert_eq!(exit, CollectExit::OutputFailed);
+        assert_eq!(
+            String::from_utf8(shown_err).expect("utf8").lines().count(),
+            1
+        );
+        match std::fs::remove_dir_all(&dir) {
+            Ok(()) | Err(_) => {}
+        }
     }
 }
