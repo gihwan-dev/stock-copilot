@@ -190,3 +190,16 @@ test("금지 문장이 본문에 남아 있다", () => {
     assert.ok(text.includes(phrase), phrase);
   }
 });
+
+test("스킬이 보는 보고 쓰기 실패 문장이 도구 문장과 같다", () => {
+  const source = readFileSync(
+    join(repoRoot, "crates/stock-collect/src/sync_report.rs"),
+    "utf8",
+  );
+  const found = /const WRITE_FAILED: &str =\s*"([^"]+)";/.exec(source);
+  assert.ok(found, "WRITE_FAILED missing");
+  const [firstSentence] = found[1].split(". ");
+  assert.equal(firstSentence, "실행 보고(last_sync.json)를 쓰지 못했습니다");
+  const { body } = frontmatter(readSkill());
+  assert.ok(body.join("\n").includes(`\`${firstSentence}\``), firstSentence);
+});

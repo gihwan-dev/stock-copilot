@@ -1152,7 +1152,7 @@ mod tests {
     }
 
     #[test]
-    fn a_previous_report_that_cannot_be_removed_or_replaced_is_announced_once() {
+    fn a_locked_folder_keeps_the_previous_report_and_announces_once() {
         use std::os::unix::fs::PermissionsExt;
         let setup = Setup::new("locked", News::Clean);
         let folder = setup.scratch.0.join("locked-state");

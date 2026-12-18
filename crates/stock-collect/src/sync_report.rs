@@ -481,15 +481,12 @@ pub(crate) enum Discarded {
     Announced,
 }
 
-pub(crate) fn discard_previous<Err: Write>(path: Option<&Path>, err: &mut Err) -> Discarded {
+pub(crate) fn discard_previous(path: Option<&Path>) -> Discarded {
     let Some(found) = path else {
         return Discarded::Cleared;
     };
     match fs::remove_file(found) {
-        Err(failure) if failure.kind() != ErrorKind::NotFound => {
-            write_line(err, WRITE_FAILED);
-            Discarded::Announced
-        }
+        Err(failure) if failure.kind() != ErrorKind::NotFound => Discarded::Announced,
         Ok(()) | Err(_) => Discarded::Cleared,
     }
 }
@@ -514,8 +511,10 @@ pub(crate) fn deliver<Err: Write>(
         |found| encode_and_write(found, report),
     );
     match (written, discarded) {
-        (Err(_), Discarded::Cleared) => write_line(err, WRITE_FAILED),
-        (Ok(()) | Err(_), Discarded::Announced) | (Ok(()), Discarded::Cleared) => {}
+        (Err(_), Discarded::Cleared | Discarded::Announced) | (Ok(()), Discarded::Announced) => {
+            write_line(err, WRITE_FAILED);
+        }
+        (Ok(()), Discarded::Cleared) => {}
     }
 }
 
@@ -571,7 +570,7 @@ mod tests {
     use std::io::Write;
     use std::path::Path;
 
-    use super::Discarded;
+    use super::{Discarded, discard_previous};
     use super::{
         FeedsParts, NotionParts, REDACTED_TEXT, Recorded, SourceEntry, StageState, SyncParts,
         SyncReport, deliver, show_report,
@@ -707,8 +706,32 @@ mod tests {
             assert!(text.starts_with("실행 보고(last_sync.json)를 쓰지 못했습니다."));
             let mut again = Vec::new();
             deliver(path, &report, Discarded::Announced, &mut again);
-            assert_eq!(again.len(), 0, "{path:?}");
+            assert_eq!(
+                String::from_utf8(again).expect("utf8").lines().count(),
+                1,
+                "{path:?}"
+            );
         }
+    }
+
+    #[test]
+    fn a_previous_report_that_cannot_be_removed_is_announced() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = testkit::canonical_temp_dir()
+            .expect("temp")
+            .join(format!("stock-collect-discard-unit-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("dir");
+        let path = dir.join("last_sync.json");
+        assert_eq!(discard_previous(Some(&path)), Discarded::Cleared);
+        assert_eq!(discard_previous(None), Discarded::Cleared);
+        std::fs::write(&path, "PREVIOUS-RUN").expect("previous");
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o555)).expect("lock");
+        let locked = discard_previous(Some(&path));
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).expect("unlock");
+        assert_eq!(locked, Discarded::Announced);
+        assert_eq!(discard_previous(Some(&path)), Discarded::Cleared);
+        assert!(!path.exists());
+        std::fs::remove_dir_all(&dir).expect("cleanup");
     }
 
     #[test]
