@@ -29,6 +29,7 @@ use crate::env::{CollectEnvVar, EnvSource};
 use crate::exit::CollectExit;
 use crate::notion::{CollectPlatform, WallClock};
 use crate::secret_store::{EnvSecretStore, SecretPresence};
+use crate::sync_report::{NoteEntry, SourceEntry};
 use crate::toss_lock::acquire;
 use crate::toss_records::{
     Acceptance, AccountFacts, Guard, HeldInstrument, HoldingFigures, Occurrences, OutFile,
@@ -1480,6 +1481,29 @@ impl fmt::Display for Line {
     }
 }
 
+impl Line {
+    fn entry(&self) -> SourceEntry {
+        SourceEntry {
+            source: self.source.label().to_owned(),
+            line: self.to_string(),
+            added: Some(self.counts.added),
+            received: None,
+            skipped: self.counts.present.saturating_add(self.skipped),
+            notes: self
+                .notes
+                .iter()
+                .filter(|(_note, count)| **count > 0)
+                .map(|(note, count)| NoteEntry {
+                    label: note.label().to_owned(),
+                    count: *count,
+                })
+                .collect(),
+            failures: self.failures.iter().map(ToString::to_string).collect(),
+            remarks: Vec::new(),
+        }
+    }
+}
+
 fn screen(outcome: &mut Outcome, guard: &AccountNumbers) {
     let mut dropped = 0_usize;
     for (file, records) in &mut outcome.files {
@@ -1626,6 +1650,7 @@ fn settled_states(mut states: AccountStates, lines: &[Line]) -> AccountStates {
 pub(crate) struct TossRun {
     pub(crate) exit: CollectExit,
     pub(crate) checked: Option<Checked>,
+    pub(crate) entries: Vec<SourceEntry>,
 }
 
 impl From<CollectExit> for TossRun {
@@ -1633,6 +1658,7 @@ impl From<CollectExit> for TossRun {
         Self {
             exit,
             checked: None,
+            entries: Vec::new(),
         }
     }
 }
@@ -1870,6 +1896,7 @@ pub(crate) fn toss_stage<E: EnvSource, P: CollectPlatform, Out: Write, Err: Writ
     }
     TossRun {
         exit: verdict(&lines),
+        entries: lines.iter().map(Line::entry).collect(),
         checked: guard.map(|found| Checked {
             guard: found,
             folder: prepared.out_dir,

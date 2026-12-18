@@ -11,6 +11,7 @@ use notion_sink::{
 };
 
 use crate::account_guard::{AccountNumbers, Mention, Origin, Shape, guard_shape};
+use crate::sync_report::{BlockState, DashboardEntry, ViewsEntry};
 use crate::toss::Failure;
 use crate::toss_records::kst_instant;
 
@@ -357,6 +358,30 @@ pub(crate) fn note(prepared: Option<&DashboardPrepared>, block: BlockResult) -> 
         |found| views_text(&found.views),
     );
     format!("대시보드: {}, {views}", block_text(block))
+}
+
+const fn block_state(block: BlockResult) -> BlockState {
+    match block {
+        BlockResult::Refreshed => BlockState::Refreshed,
+        BlockResult::Held(Held::AccountMatch) => BlockState::HeldAccountMatch,
+        BlockResult::Held(Held::Unshaped) => BlockState::HeldUnshaped,
+        BlockResult::Held(Held::TooLarge) => BlockState::HeldTooLarge,
+        BlockResult::Failed(_) => BlockState::Failed,
+        BlockResult::Unprepared => BlockState::PageUnprepared,
+    }
+}
+
+pub(crate) fn dashboard_entry(
+    prepared: Option<&DashboardPrepared>,
+    block: BlockResult,
+) -> DashboardEntry {
+    DashboardEntry {
+        line: note(prepared, block),
+        block: block_state(block),
+        views: prepared
+            .and_then(|found| found.views.as_ref().ok())
+            .map(ViewsEntry::from),
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

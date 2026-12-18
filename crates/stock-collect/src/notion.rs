@@ -20,13 +20,14 @@ use crate::account_guard::{AccountNumbers, Mention, Origin, guard_shape};
 use crate::cli::{NotionInitOptions, NotionLoadFromOptions, NotionLoadOptions};
 use crate::config::{ConfigError, default_path, read_config};
 use crate::dashboard::{
-    BlockResult, DashboardPlan, Health, Held as BlockHeld, block_message, health, note,
-    prepared_messages, summary_lines,
+    BlockResult, DashboardPlan, Health, Held as BlockHeld, block_message, dashboard_entry, health,
+    note, prepared_messages, summary_lines,
 };
 use crate::env::{CollectEnvVar, EnvSource};
 use crate::exit::CollectExit;
 use crate::records::{parse_jsonl, parse_line};
 use crate::secret_store::EnvSecretStore;
+use crate::sync_report::{DashboardEntry, FileCount, LoadParts, TablesPrepared};
 use crate::toss_records::{OutFile, kst_instant};
 use crate::write_line;
 
@@ -72,6 +73,11 @@ pub trait CollectPlatform {
     fn view_log(&self) -> Option<PathBuf> {
         None
     }
+
+    fn home(&self) -> Option<PathBuf> {
+        let runtime = self.notion_runtime()?;
+        runtime.home
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -84,8 +90,8 @@ impl CollectPlatform for OfflinePlatform {
 }
 
 pub(crate) struct Context {
+    pub(crate) clock: Arc<dyn WallClock>,
     sink: NotionSink,
-    clock: Arc<dyn WallClock>,
     runtime: tokio::runtime::Runtime,
     view_log: Option<PathBuf>,
 }
@@ -277,6 +283,7 @@ pub(crate) struct Prepared {
     pub(crate) exit: CollectExit,
     pub(crate) readiness: Readiness,
     pub(crate) dashboard: Option<DashboardPrepared>,
+    pub(crate) tables: Option<TablesPrepared>,
 }
 
 fn dashboard_exit<Err: Write>(prepared: &DashboardPrepared, err: &mut Err) -> CollectExit {
@@ -316,10 +323,11 @@ pub(crate) fn prepare<Out: Write, Err: Write>(
     out: &mut Out,
     err: &mut Err,
 ) -> Prepared {
-    let unloadable = |exit| Prepared {
+    let unloadable = |exit, tables| Prepared {
         exit,
         readiness: Readiness::Unloadable,
         dashboard: None,
+        tables,
     };
     match context
         .runtime
@@ -327,11 +335,14 @@ pub(crate) fn prepare<Out: Write, Err: Write>(
     {
         Ok(tables) => {
             if write_tables(&tables, out).is_err() {
-                return unloadable(fail(
-                    err,
-                    "표준 출력에 결과를 기록하지 못했습니다.",
-                    CollectExit::OutputFailed,
-                ));
+                return unloadable(
+                    fail(
+                        err,
+                        "표준 출력에 결과를 기록하지 못했습니다.",
+                        CollectExit::OutputFailed,
+                    ),
+                    Some(TablesPrepared::from(&tables)),
+                );
             }
             let exit = prepared_exit(&tables, mistypes, err);
             let dashboard = context
@@ -346,9 +357,13 @@ pub(crate) fn prepare<Out: Write, Err: Write>(
                 },
                 readiness: Readiness::Loadable,
                 dashboard: Some(dashboard),
+                tables: Some(TablesPrepared::from(&tables)),
             }
         }
-        Err(failure) => unloadable(fail(err, &failure.to_string(), CollectExit::NotionFailed)),
+        Err(failure) => unloadable(
+            fail(err, &failure.to_string(), CollectExit::NotionFailed),
+            None,
+        ),
     }
 }
 
@@ -548,7 +563,8 @@ pub(crate) const fn standing(exit: CollectExit) -> Standing {
         | CollectExit::TossKeysMissing
         | CollectExit::TossLockUnavailable
         | CollectExit::TossFailed
-        | CollectExit::FeedsFailed => Standing::Troubled,
+        | CollectExit::FeedsFailed
+        | CollectExit::ReportMissing => Standing::Troubled,
     }
 }
 
@@ -833,7 +849,7 @@ pub(crate) fn load_folders<Out: Write, Err: Write>(
     ),
     out: &mut Out,
     err: &mut Err,
-) -> CollectExit {
+) -> Loaded {
     let Gathered {
         records: found,
         files,
@@ -844,7 +860,8 @@ pub(crate) fn load_folders<Out: Write, Err: Write>(
             err,
             "폴더에 노션에 넣을 파일이 없습니다. toss 또는 feeds 출력 폴더를 주세요.",
             CollectExit::InputInvalid,
-        );
+        )
+        .into();
     }
     let mut held = Held::unread(&unreadable);
     let records = screened(found, guard, &mut held);
@@ -856,7 +873,8 @@ pub(crate) fn load_folders<Out: Write, Err: Write>(
                 err,
                 &format!("{error} 폴더 전체를 적재하지 않았습니다."),
                 CollectExit::InputInvalid,
-            );
+            )
+            .into();
         }
     };
     let Ok(started) = context.clock.read() else {
@@ -864,7 +882,8 @@ pub(crate) fn load_folders<Out: Write, Err: Write>(
             err,
             "시스템 시계를 읽지 못해 실행 기록 시각을 정할 수 없습니다. 적재하지 않았습니다.",
             CollectExit::ClockUnavailable,
-        );
+        )
+        .into();
     };
     let refresh = plan.map(|planned| refresh_of(planned, (&summaries, guard), started));
     let (outcome, refreshed) = load_with_held(
@@ -875,20 +894,79 @@ pub(crate) fn load_folders<Out: Write, Err: Write>(
     );
     let loaded = finish((&outcome, held.outside(&outcome.mistyped)), out, err);
     let exit = dashboard_finish((loaded, refresh.as_ref(), refreshed.as_ref()), out, err);
-    if write_held_back(&unreadable, held.dropped, out).is_err() {
-        return fail(
+    let (parts, dashboard) = loaded_parts(
+        (outcome.load.ok(), &unreadable, held.dropped),
+        refresh.as_ref(),
+        refreshed.as_ref(),
+    );
+    let finished = held_back_exit(exit, (&unreadable, held.dropped), out, err);
+    Loaded {
+        exit: finished,
+        parts: Some(parts),
+        dashboard,
+    }
+}
+
+fn held_back_exit<Out: Write, Err: Write>(
+    exit: CollectExit,
+    (unreadable, dropped): (&BTreeMap<OutFile, usize>, usize),
+    out: &mut Out,
+    err: &mut Err,
+) -> CollectExit {
+    if write_held_back(unreadable, dropped, out).is_err() {
+        fail(
             err,
             "표준 출력에 결과를 기록하지 못했습니다.",
             CollectExit::OutputFailed,
-        );
+        )
+    } else {
+        match standing(exit) {
+            Standing::Clean if dropped > 0 || !unreadable.is_empty() => fail(
+                err,
+                "일부 레코드를 노션에 보내지 않았습니다.",
+                CollectExit::LoadPartiallyFailed,
+            ),
+            Standing::Clean | Standing::OutputLost | Standing::Troubled => exit,
+        }
     }
-    match standing(exit) {
-        Standing::Clean if held.dropped > 0 || !unreadable.is_empty() => fail(
-            err,
-            "일부 레코드를 노션에 보내지 않았습니다.",
-            CollectExit::LoadPartiallyFailed,
-        ),
-        Standing::Clean | Standing::OutputLost | Standing::Troubled => exit,
+}
+
+fn loaded_parts(
+    (report, unreadable, held_back): (Option<LoadReport>, &BTreeMap<OutFile, usize>, usize),
+    refresh: Option<&Refresh<'_>>,
+    refreshed: Option<&Refreshed>,
+) -> (LoadParts, Option<DashboardEntry>) {
+    let parts = LoadParts {
+        report,
+        unreadable: unreadable
+            .iter()
+            .map(|(file, count)| FileCount {
+                file: file.file_name().to_owned(),
+                count: *count,
+            })
+            .collect(),
+        held_back,
+    };
+    let dashboard = refresh
+        .zip(refreshed)
+        .map(|(planned, done)| dashboard_entry(planned.prepared, done.block));
+    (parts, dashboard)
+}
+
+#[derive(Debug)]
+pub(crate) struct Loaded {
+    pub(crate) exit: CollectExit,
+    pub(crate) parts: Option<LoadParts>,
+    pub(crate) dashboard: Option<DashboardEntry>,
+}
+
+impl From<CollectExit> for Loaded {
+    fn from(exit: CollectExit) -> Self {
+        Self {
+            exit,
+            parts: None,
+            dashboard: None,
+        }
     }
 }
 
@@ -909,4 +987,5 @@ pub(crate) fn notion_load_from<E: EnvSource, P: CollectPlatform, Out: Write, Err
         out,
         err,
     )
+    .exit
 }

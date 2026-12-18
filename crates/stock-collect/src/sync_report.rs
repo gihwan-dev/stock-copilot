@@ -1,0 +1,548 @@
+use std::fs::{self, OpenOptions};
+use std::io::{ErrorKind, Write};
+use std::path::{Path, PathBuf};
+
+use application::{LoadReport, PreparedTables, RowCount, SinkTarget, TableCounts};
+use notion_sink::ViewCounts;
+use serde::{Deserialize, Serialize};
+
+use crate::account_guard::{AccountNumbers, Mention, Origin, Shape};
+use crate::exit::CollectExit;
+use crate::write_line;
+
+pub(crate) const REPORT_VERSION: u32 = 1;
+
+pub(crate) const REDACTED_TEXT: &str = "가림: 계좌번호로 보이는 숫자가 있어 지움";
+
+const REPORT_FILE: &str = "last_sync.json";
+
+#[must_use]
+pub(crate) fn default_report_path(home: &Path) -> PathBuf {
+    home.join(".local")
+        .join("state")
+        .join("stock-collect")
+        .join(REPORT_FILE)
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ExitEntry {
+    code: u8,
+    name: String,
+    meaning: String,
+}
+
+impl From<CollectExit> for ExitEntry {
+    fn from(exit: CollectExit) -> Self {
+        Self {
+            code: exit.status().as_u8(),
+            name: exit.name().to_owned(),
+            meaning: exit.meaning().to_owned(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct NoteEntry {
+    pub(crate) label: String,
+    pub(crate) count: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct SourceEntry {
+    pub(crate) source: String,
+    pub(crate) line: String,
+    pub(crate) added: Option<usize>,
+    pub(crate) received: Option<usize>,
+    pub(crate) skipped: usize,
+    pub(crate) notes: Vec<NoteEntry>,
+    pub(crate) failures: Vec<String>,
+    pub(crate) remarks: Vec<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum StageState {
+    Ran,
+    SkippedAccountCheck,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct TossEntry {
+    exit: ExitEntry,
+    sources: Vec<SourceEntry>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct FeedsEntry {
+    state: StageState,
+    exit: ExitEntry,
+    sources: Vec<SourceEntry>,
+    repairs: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct TablesPrepared {
+    created: usize,
+    existing: usize,
+    renamed: usize,
+    added: usize,
+}
+
+impl From<&PreparedTables> for TablesPrepared {
+    fn from(tables: &PreparedTables) -> Self {
+        Self {
+            created: count(tables.created),
+            existing: count(tables.existing),
+            renamed: count(tables.renamed),
+            added: count(tables.added),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct PrepareEntry {
+    exit: ExitEntry,
+    tables: Option<TablesPrepared>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct TableEntry {
+    table: String,
+    added: usize,
+    updated: usize,
+    skipped: usize,
+    failed: usize,
+    archived: usize,
+    deduplicated: usize,
+}
+
+impl TableEntry {
+    fn of(table: String, counts: &TableCounts) -> Self {
+        Self {
+            table,
+            added: count(counts.added),
+            updated: count(counts.updated),
+            skipped: count(counts.skipped),
+            failed: count(counts.failed),
+            archived: count(counts.archived),
+            deduplicated: count(counts.deduplicated),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct FileCount {
+    pub(crate) file: String,
+    pub(crate) count: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct LoadEntry {
+    exit: ExitEntry,
+    tables: Vec<TableEntry>,
+    total: Option<TableEntry>,
+    unreadable: Vec<FileCount>,
+    held_back_account_match: usize,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum BlockState {
+    Refreshed,
+    HeldAccountMatch,
+    HeldUnshaped,
+    HeldTooLarge,
+    Failed,
+    PageUnprepared,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ViewsEntry {
+    created: usize,
+    updated: usize,
+    removed: usize,
+}
+
+impl From<&ViewCounts> for ViewsEntry {
+    fn from(counts: &ViewCounts) -> Self {
+        Self {
+            created: count(counts.created),
+            updated: count(counts.updated),
+            removed: count(counts.removed),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct DashboardEntry {
+    pub(crate) line: String,
+    pub(crate) block: BlockState,
+    pub(crate) views: Option<ViewsEntry>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct NotionEntry {
+    state: StageState,
+    prepare: Option<PrepareEntry>,
+    load: Option<LoadEntry>,
+    dashboard: Option<DashboardEntry>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum ReportTarget {
+    Data,
+    Test,
+}
+
+impl From<SinkTarget> for ReportTarget {
+    fn from(target: SinkTarget) -> Self {
+        match target {
+            SinkTarget::Data => Self::Data,
+            SinkTarget::Test => Self::Test,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum AccountCheck {
+    Checked,
+    Unavailable,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct SyncReport {
+    version: u32,
+    target: ReportTarget,
+    started_at: Option<String>,
+    finished_at: Option<String>,
+    exit: ExitEntry,
+    toss: TossEntry,
+    feeds: FeedsEntry,
+    notion: NotionEntry,
+    failure_reasons: Vec<String>,
+    account_check: AccountCheck,
+    redacted: usize,
+}
+
+const fn free(text: &mut String) -> (Shape, &mut String) {
+    (Shape::Free, text)
+}
+
+const fn count(value: RowCount) -> usize {
+    *value.as_usize()
+}
+
+#[derive(Debug)]
+pub(crate) struct LoadParts {
+    pub(crate) report: Option<LoadReport>,
+    pub(crate) unreadable: Vec<FileCount>,
+    pub(crate) held_back: usize,
+}
+
+#[must_use]
+pub(crate) fn load_entry(exit: CollectExit, parts: LoadParts) -> LoadEntry {
+    let (tables, total) = parts.report.map_or_else(
+        || (Vec::new(), None),
+        |report| {
+            let total = TableEntry::of(String::from("합계"), &report.totals());
+            (
+                report
+                    .tables
+                    .iter()
+                    .map(|row| TableEntry::of(row.table.to_string(), &row.counts))
+                    .collect(),
+                Some(total),
+            )
+        },
+    );
+    LoadEntry {
+        exit: exit.into(),
+        tables,
+        total,
+        unreadable: parts.unreadable,
+        held_back_account_match: parts.held_back,
+    }
+}
+
+#[derive(Debug)]
+pub(crate) struct FeedsParts {
+    pub(crate) state: StageState,
+    pub(crate) exit: CollectExit,
+    pub(crate) sources: Vec<SourceEntry>,
+    pub(crate) repairs: usize,
+}
+
+#[derive(Debug)]
+pub(crate) struct NotionParts {
+    pub(crate) state: StageState,
+    pub(crate) prepare: Option<(CollectExit, Option<TablesPrepared>)>,
+    pub(crate) load: Option<LoadEntry>,
+    pub(crate) dashboard: Option<DashboardEntry>,
+}
+
+#[derive(Debug)]
+pub(crate) struct SyncParts {
+    pub(crate) target: SinkTarget,
+    pub(crate) times: (Option<String>, Option<String>),
+    pub(crate) exit: CollectExit,
+    pub(crate) toss: (CollectExit, Vec<SourceEntry>),
+    pub(crate) feeds: FeedsParts,
+    pub(crate) notion: NotionParts,
+    pub(crate) failure_reasons: Vec<String>,
+}
+
+impl SyncReport {
+    pub(crate) fn assemble(parts: SyncParts, guard: Option<&AccountNumbers>) -> Self {
+        let report = Self {
+            version: REPORT_VERSION,
+            target: parts.target.into(),
+            started_at: parts.times.0,
+            finished_at: parts.times.1,
+            exit: parts.exit.into(),
+            toss: TossEntry {
+                exit: parts.toss.0.into(),
+                sources: parts.toss.1,
+            },
+            feeds: FeedsEntry {
+                state: parts.feeds.state,
+                exit: parts.feeds.exit.into(),
+                sources: parts.feeds.sources,
+                repairs: parts.feeds.repairs,
+            },
+            notion: NotionEntry {
+                state: parts.notion.state,
+                prepare: parts.notion.prepare.map(|(exit, tables)| PrepareEntry {
+                    exit: exit.into(),
+                    tables,
+                }),
+                load: parts.notion.load,
+                dashboard: parts.notion.dashboard,
+            },
+            failure_reasons: parts.failure_reasons,
+            account_check: match guard {
+                Some(_) => AccountCheck::Checked,
+                None => AccountCheck::Unavailable,
+            },
+            redacted: 0,
+        };
+        match guard {
+            Some(numbers) => report.screened(numbers),
+            None => report,
+        }
+    }
+
+    fn screened(mut self, numbers: &AccountNumbers) -> Self {
+        let mut redacted = 0_usize;
+        for (shape, text) in self.texts_mut() {
+            match numbers.mentions(text, Origin::Toss, shape) {
+                Mention::Found => {
+                    REDACTED_TEXT.clone_into(text);
+                    redacted = redacted.saturating_add(1);
+                }
+                Mention::Clear => {}
+            }
+        }
+        self.redacted = redacted;
+        self
+    }
+
+    fn texts_mut(&mut self) -> Vec<(Shape, &mut String)> {
+        let mut texts: Vec<(Shape, &mut String)> = Vec::new();
+        for time in self
+            .started_at
+            .iter_mut()
+            .chain(self.finished_at.iter_mut())
+        {
+            texts.push((Shape::Structured, time));
+        }
+        let mut exits: Vec<&mut ExitEntry> =
+            vec![&mut self.exit, &mut self.toss.exit, &mut self.feeds.exit];
+        if let Some(prepare) = self.notion.prepare.as_mut() {
+            exits.push(&mut prepare.exit);
+        }
+        let mut tables: Vec<&mut TableEntry> = Vec::new();
+        let mut files: Vec<&mut FileCount> = Vec::new();
+        if let Some(load) = self.notion.load.as_mut() {
+            exits.push(&mut load.exit);
+            tables.extend(load.tables.iter_mut());
+            tables.extend(load.total.iter_mut());
+            files.extend(load.unreadable.iter_mut());
+        }
+        for exit in exits {
+            texts.push(free(&mut exit.name));
+            texts.push(free(&mut exit.meaning));
+        }
+        for source in self
+            .toss
+            .sources
+            .iter_mut()
+            .chain(self.feeds.sources.iter_mut())
+        {
+            texts.push(free(&mut source.source));
+            texts.push(free(&mut source.line));
+            texts.extend(source.notes.iter_mut().map(|note| free(&mut note.label)));
+            texts.extend(source.failures.iter_mut().map(free));
+            texts.extend(source.remarks.iter_mut().map(free));
+        }
+        texts.extend(tables.into_iter().map(|table| free(&mut table.table)));
+        texts.extend(files.into_iter().map(|file| free(&mut file.file)));
+        if let Some(dashboard) = self.notion.dashboard.as_mut() {
+            texts.push(free(&mut dashboard.line));
+        }
+        texts.extend(self.failure_reasons.iter_mut().map(free));
+        texts
+    }
+}
+
+#[derive(Debug)]
+pub(crate) struct Recorded<'inner, W: Write> {
+    inner: &'inner mut W,
+    copy: Vec<u8>,
+}
+
+impl<'inner, W: Write> Recorded<'inner, W> {
+    pub(crate) const fn new(inner: &'inner mut W) -> Self {
+        Self {
+            inner,
+            copy: Vec::new(),
+        }
+    }
+
+    pub(crate) fn lines(&self) -> Vec<String> {
+        String::from_utf8_lossy(&self.copy)
+            .lines()
+            .filter(|line| !line.trim().is_empty())
+            .map(str::to_owned)
+            .collect()
+    }
+}
+
+impl<W: Write> Write for Recorded<'_, W> {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        let written = self.inner.write(buf)?;
+        if let Some(part) = buf.get(..written) {
+            self.copy.extend_from_slice(part);
+        }
+        Ok(written)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.inner.flush()
+    }
+}
+
+fn temp_path(path: &Path) -> Option<PathBuf> {
+    let name = path.file_name()?.to_str()?;
+    Some(path.with_file_name(format!(".{name}.writing")))
+}
+
+fn write_atomically(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    let temp = temp_path(path).ok_or_else(|| std::io::Error::from(ErrorKind::InvalidInput))?;
+    let written = path
+        .parent()
+        .map_or(Ok(()), fs::create_dir_all)
+        .and_then(|()| {
+            let mut file = OpenOptions::new()
+                .write(true)
+                .create(true)
+                .truncate(true)
+                .open(&temp)?;
+            file.write_all(bytes)?;
+            file.sync_all()
+        })
+        .and_then(|()| fs::rename(&temp, path));
+    if written.is_err() {
+        match fs::remove_file(&temp) {
+            Ok(()) | Err(_) => {}
+        }
+    }
+    written
+}
+
+pub(crate) fn discard_previous(path: Option<&Path>) {
+    if let Some(found) = path {
+        match fs::remove_file(found) {
+            Ok(()) | Err(_) => {}
+        }
+    }
+}
+
+const WRITE_FAILED: &str =
+    "실행 보고(last_sync.json)를 쓰지 못했습니다. 종료 코드와 위 출력은 그대로입니다.";
+
+fn encode_and_write(path: &Path, report: &SyncReport) -> std::io::Result<()> {
+    let mut bytes = serde_json::to_vec_pretty(report)?;
+    bytes.push(b'\n');
+    write_atomically(path, &bytes)
+}
+
+pub(crate) fn deliver<Err: Write>(path: Option<&Path>, report: &SyncReport, err: &mut Err) {
+    let written = path.map_or_else(
+        || Err(std::io::Error::from(ErrorKind::NotFound)),
+        |found| encode_and_write(found, report),
+    );
+    if written.is_err() {
+        write_line(err, WRITE_FAILED);
+    }
+}
+
+pub(crate) fn show_report<Out: Write, Err: Write>(
+    path: Option<&Path>,
+    out: &mut Out,
+    err: &mut Err,
+) -> CollectExit {
+    let Some(found) = path else {
+        write_line(
+            err,
+            "홈 폴더를 알 수 없어 실행 보고 위치를 정하지 못했습니다. --report <경로>를 주세요.",
+        );
+        return CollectExit::RuntimeUnavailable;
+    };
+    let bytes = match fs::read(found) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == ErrorKind::NotFound => {
+            write_line(
+                err,
+                "마지막 실행 보고가 없습니다. sync가 아직 끝까지 돌지 않았거나 보고를 쓰지 못했습니다.",
+            );
+            return CollectExit::ReportMissing;
+        }
+        Err(_error) => {
+            write_line(err, "실행 보고 파일을 읽지 못했습니다.");
+            return CollectExit::InputInvalid;
+        }
+    };
+    let parsed = serde_json::from_slice::<SyncReport>(&bytes)
+        .ok()
+        .filter(|report| report.version == REPORT_VERSION);
+    let Some(report) = parsed else {
+        write_line(
+            err,
+            "실행 보고 파일의 형식이 틀렸습니다. sync를 다시 실행하면 새로 씁니다.",
+        );
+        return CollectExit::InputInvalid;
+    };
+    match serde_json::to_string_pretty(&report) {
+        Ok(text) if writeln!(out, "{text}").is_ok() => CollectExit::Success,
+        Ok(_) | Err(_) => {
+            write_line(err, "표준 출력에 실행 보고를 기록하지 못했습니다.");
+            CollectExit::OutputFailed
+        }
+    }
+}

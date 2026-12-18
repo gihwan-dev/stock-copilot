@@ -52,6 +52,10 @@ impl CollectPlatform for ProcessPlatform {
             .map(PathBuf::from)
     }
 
+    fn home(&self) -> Option<PathBuf> {
+        std::env::home_dir()
+    }
+
     fn toss_runtime(&self) -> Option<TossRuntime> {
         let home = std::env::home_dir();
         Some(TossRuntime {

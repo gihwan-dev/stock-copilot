@@ -39,6 +39,7 @@ use crate::feeds_sources::{
 use crate::feeds_store::{Arrival, Arrivals, Discard, FileStatuses};
 use crate::notion::{CollectPlatform, WallClock};
 use crate::secret_store::EnvSecretStore;
+use crate::sync_report::SourceEntry;
 use crate::toss::{Placement, placement};
 use crate::toss_records::{OutFile, Overlap};
 use crate::toss_store::{Completeness, Counts, Store, damaged_state, prepare_dir};
@@ -651,23 +652,30 @@ fn report<Out: Write>(
     rows: &[Row],
     counts: &[Option<Counts>],
     repairs: usize,
-) -> Delivery {
-    let lines = rows.iter().zip(counts).map(|(row, found)| {
-        Line {
-            row,
-            counts: *found,
-        }
-        .to_string()
-    });
+) -> (Delivery, Vec<SourceEntry>) {
+    let entries: Vec<SourceEntry> = rows
+        .iter()
+        .zip(counts)
+        .map(|(row, found)| {
+            Line {
+                row,
+                counts: *found,
+            }
+            .entry()
+        })
+        .collect();
     let status = (repairs > 0).then(|| format!("수집 상태: 손상 복구 {repairs}"));
-    if lines
+    let delivery = if entries
+        .iter()
+        .map(|entry| entry.line.clone())
         .chain(status)
         .all(|text| writeln!(out, "{text}").is_ok())
     {
         Delivery::Written
     } else {
         Delivery::Failed
-    }
+    };
+    (delivery, entries)
 }
 
 struct Opened {
@@ -729,11 +737,18 @@ pub(crate) fn feeds_collect<E: EnvSource, P: CollectPlatform, Out: Write, Err: W
 pub(crate) struct FeedsRun {
     pub(crate) exit: CollectExit,
     pub(crate) folder: Option<PathBuf>,
+    pub(crate) entries: Vec<SourceEntry>,
+    pub(crate) repairs: usize,
 }
 
 impl From<CollectExit> for FeedsRun {
     fn from(exit: CollectExit) -> Self {
-        Self { exit, folder: None }
+        Self {
+            exit,
+            folder: None,
+            entries: Vec::new(),
+            repairs: 0,
+        }
     }
 }
 
@@ -784,7 +799,7 @@ pub(crate) fn feeds_stage<E: EnvSource, P: CollectPlatform, Out: Write, Err: Wri
     let mut rows = runtime.block_on(gather(&kit));
     let counts = store_and_keep(&prepared.out_dir, &kit, &mut rows, guard);
     runtime.block_on(settle_all(&kit, &mut rows));
-    let exit = conclude(
+    let (exit, entries, repairs) = conclude(
         (out, err),
         (&opened.statuses, opened.damaged),
         rows,
@@ -793,6 +808,8 @@ pub(crate) fn feeds_stage<E: EnvSource, P: CollectPlatform, Out: Write, Err: Wri
     FeedsRun {
         exit,
         folder: Some(prepared.out_dir),
+        entries,
+        repairs,
     }
 }
 
@@ -807,16 +824,18 @@ fn conclude<Out: Write, Err: Write>(
     (statuses, damaged): (&FileStatuses, usize),
     mut rows: Vec<Row>,
     counts: &[Option<Counts>],
-) -> CollectExit {
+) -> (CollectExit, Vec<SourceEntry>, usize) {
     if statuses.commit().is_err() {
         storage_failed(&mut rows);
     }
     let repairs = statuses.repairs().0.saturating_add(damaged);
-    match report(out, &rows, counts, repairs) {
+    let (delivery, entries) = report(out, &rows, counts, repairs);
+    let exit = match delivery {
         Delivery::Written => verdict(&rows),
         Delivery::Failed => {
             write_line(err, "표준 출력에 결과를 기록하지 못했습니다.");
             CollectExit::OutputFailed
         }
-    }
+    };
+    (exit, entries, repairs)
 }
