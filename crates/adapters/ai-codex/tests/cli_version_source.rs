@@ -95,9 +95,14 @@ mod tests {
             "fake-codex.sh",
             concat!(
                 "#!/bin/sh\n",
+                "IFS= read -r l1\n",
                 "printf '%s\\n' '{\"jsonrpc\":\"2.0\",\"id\":0,\"result\":{\"userAgent\":\"codex/0.167.1\"}}'\n",
+                "IFS= read -r l2\n",
+                "IFS= read -r l3\n",
                 "printf '%s\\n' '{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"sandbox\":{\"type\":\"readOnly\",\"networkAccess\":false},\"instructionSources\":[],\"multiAgentMode\":false,\"cliVersion\":\"0.167.1\",\"model\":\"gpt-6.1-sol\"}}'\n",
+                "IFS= read -r l4\n",
                 "printf '%s\\n' '{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{\"data\":[{\"name\":\"stock\",\"runtimeStatus\":\"connected\",\"tools\":[{\"name\":\"get_portfolio\"}]}]}}'\n",
+                "while IFS= read -r _hold; do :; done\n",
             ),
         );
         let provider = make_provider(dir.path(), &script);
