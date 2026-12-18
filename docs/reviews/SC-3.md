@@ -38,7 +38,7 @@ ADR 0272 3단계다. `sync`가 끝날 때 기계가 읽는 실행 보고 `last_s
 | 2 | passed | 같음 | 없음 |
 | 3 | passed | 같음 | 없음 |
 
-- 로컬 검사(3회차 대상): `cargo nextest run -p stock-collect` 284/284, clippy 경고 0, fmt 통과, 스킬 하네스 시험 9/9, `sync-protected --check` 0건. `sandbox.test.mjs` 최소성 시험 1건 실패는 R1-2(사용자 승인 대기)분.
+- 로컬 검사(3회차 대상): `cargo nextest run -p stock-collect` 284/284, clippy 경고 0, fmt 통과, 스킬 하네스 시험 9/9, `sync-protected --check` 0건. `sandbox.test.mjs`는 R1-2 반영 뒤 9/9.
 - 이번 브랜치 이전의 테스트 파일은 바꾸지 않았다. `report_tests.rs`와 스킬 하네스 시험은 새 파일이다.
 - 환경 문제: SC-1a와 같다(cargo 1.95에 1.99.1 rustc 지정). `settings.test.mjs`의 `post-edit.mjs runs the real just lint-file` 1건은 이 Mac의 로컬 환경 실패로 보았다.
 
@@ -55,7 +55,7 @@ ADR 0272 3단계다. `sync`가 끝날 때 기계가 읽는 실행 보고 `last_s
 | 번호 | 등급 | 지적 | 평가 |
 |---|---|---|---|
 | R1-1 | 중요 | 미리 허용된 비밀값 실행 줄이 작업 사본마다 바뀔 수 있는 `./target/release/stock-collect`를 실행한다 | 수정: 고정 설치 경로 `~/.local/bin/stock-collect`만 허용 |
-| R1-2 | 차단 | 커밋 상태에서 `sandbox.test.mjs` 최소성 시험이 실패한다(`lock.newPaths`의 `.claude/skills`) | 보호 파일 변경이라 사용자 승인 대기 |
+| R1-2 | 차단 | 커밋 상태에서 `sandbox.test.mjs` 최소성 시험이 실패한다(`lock.newPaths`의 `.claude/skills`) | 수정: 사용자 승인(2026-12-18)으로 그 한 줄만 삭제, `sandbox.test.mjs` 9/9 |
 | R1-3 | 사소 | newPaths 삭제 뒤 `.claude/skills` 보호가 추적 파일 존재에 묶인다 | 비판자 기각(기존 `PROTECTED_PROBES`가 고정) |
 | R1-4 | 중요 | 이전 보고 삭제가 실패하면 쓰기 실패 뒤 낡은 보고가 이번 결과처럼 남는다(재현) | 수정: 삭제 실패도 알림, 시험 추가 |
 | R1-5 | 사소 | 스킬 시험이 frontmatter를 줄 정규식으로 본다(재현) | 수정: 줄 배열 전체 정확 비교(YAML 패키지는 넣지 않음) |
@@ -107,7 +107,7 @@ ADR 0272 3단계다. `sync`가 끝날 때 기계가 읽는 실행 보고 `last_s
 | 번호 | 결정 | 이유 | 비판자의 기각을 뒤집었으면 그 이유 |
 |---|---|---|---|
 | R1-1, R1-6 | 수정 | 허용 줄 세 개, 고정 설치 경로 | - |
-| R1-2 | 사용자 승인 대기 | 보호 파일 | - |
+| R1-2 | 수정(사용자 승인) | 보호 파일, 한 줄 삭제만 | - |
 | R1-3 | 기각 | 비판자 판정 수용 | - |
 | R1-4, R1-7, R1-8, C1-1 | 수정 | 코드·시험·ADR | - |
 | R1-5 | 수정 | 줄 배열 정확 비교 | - |
