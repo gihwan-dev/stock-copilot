@@ -48,6 +48,12 @@ pub struct SyncOptions {
     pub toss_dir: Option<PathBuf>,
     pub feeds_dir: Option<PathBuf>,
     pub app_stopped: AppStopConfirmation,
+    pub report: Option<PathBuf>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReportOptions {
+    pub report: Option<PathBuf>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -71,6 +77,7 @@ pub enum Command {
     Toss(TossOptions),
     Feeds(FeedsOptions),
     Sync(SyncOptions),
+    Report(ReportOptions),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -273,6 +280,7 @@ struct SyncWords<'words> {
     config: Option<&'words str>,
     toss_dir: Option<&'words str>,
     feeds_dir: Option<&'words str>,
+    report: Option<&'words str>,
 }
 
 fn sync(rest: &[&str]) -> Result<Command, CliError> {
@@ -301,6 +309,7 @@ fn sync(rest: &[&str]) -> Result<Command, CliError> {
             "--config" => &mut words.config,
             "--toss-dir" => &mut words.toss_dir,
             "--feeds-dir" => &mut words.feeds_dir,
+            "--report" => &mut words.report,
             other if other.starts_with('-') => return Err(CliError::UnknownOption),
             _ => return Err(CliError::UnexpectedArgument),
         };
@@ -319,6 +328,38 @@ fn sync(rest: &[&str]) -> Result<Command, CliError> {
         toss_dir: path(words.toss_dir),
         feeds_dir: path(words.feeds_dir),
         app_stopped,
+        report: path(words.report),
+    }))
+}
+
+fn report(rest: &[&str]) -> Result<Command, CliError> {
+    if let [single] = rest
+        && ["-h", "--help"].contains(single)
+    {
+        return Ok(Command::Usage);
+    }
+    let mut chosen = None;
+    let mut index = 0_usize;
+    while let Some(word) = rest.get(index).copied() {
+        let (name, inline) = word
+            .split_once('=')
+            .map_or((word, None), |(name, value)| (name, Some(value)));
+        match name {
+            "--report" => {}
+            other if other.starts_with('-') => return Err(CliError::UnknownOption),
+            _ => return Err(CliError::UnexpectedArgument),
+        }
+        let value = if let Some(given) = inline {
+            given
+        } else {
+            index = index.saturating_add(1);
+            rest.get(index).copied().ok_or(CliError::MissingValue)?
+        };
+        put(&mut chosen, value)?;
+        index = index.saturating_add(1);
+    }
+    Ok(Command::Report(ReportOptions {
+        report: path(chosen),
     }))
 }
 
@@ -412,6 +453,7 @@ pub fn parse_args(arguments: &[CliArgument]) -> Result<Command, CliError> {
             (None, _) if *head == "toss" => toss(rest),
             (None, _) if *head == "feeds" => feeds(rest),
             (None, _) if *head == "sync" => sync(rest),
+            (None, _) if *head == "report" => report(rest),
             (None, _) if head.starts_with('-') => Err(CliError::UnknownOption),
             (None, _) => Err(CliError::UnknownCommand),
         },
@@ -434,7 +476,8 @@ impl fmt::Display for Usage {
   stock-collect notion-load --target data|test --from <폴더> [--config <경로>]
   stock-collect toss [--out-dir <폴더>] [--app-stopped]
   stock-collect feeds [--out-dir <폴더>]
-  stock-collect sync --target data|test [--toss-dir <폴더>] [--feeds-dir <폴더>] [--config <경로>] [--app-stopped]
+  stock-collect sync --target data|test [--toss-dir <폴더>] [--feeds-dir <폴더>] [--config <경로>] [--app-stopped] [--report <경로>]
+  stock-collect report [--report <경로>]
 
 설명:
   인자 없이 실행하거나 --help로 실행하면 환경 변수와 네트워크에 닿지 않고 이 안내만 출력합니다.
@@ -449,6 +492,8 @@ impl fmt::Display for Usage {
   feeds의 기본 출력 폴더는 ~/.local/state/stock-collect/feeds이고, 이미 쓴 항목은 다시 쓰지 않습니다. DART·FRED 키가 없으면 그 소스만 건너뜁니다(DART는 키 없이 받는 DART RSS로 대신 모읍니다).
   sync는 한 번의 실행으로 toss, feeds, 노션 적재를 차례로 합니다. 토스에서 받은 실제 계좌번호를 메모리에만 두고, 노션에 보낼 글자(키 포함)에 그 번호가 보이면 그 레코드를 보내지 않고 실패로 알립니다.
   sync는 토스 키와 노션 토큰이 모두 있어야 시작합니다. 한 단계가 실패해도 다음 단계는 계속하고, 계좌번호를 확인하지 못하면 노션에는 보내지 않습니다.
+  sync는 끝날 때 소스별·노션 DB별 건수와 실패 사유를 담은 실행 보고(JSON)를 ~/.local/state/stock-collect/last_sync.json(또는 --report 경로)에 씁니다. 금액·계좌번호·토큰은 넣지 않습니다.
+  report는 환경 변수와 네트워크에 닿지 않고 마지막 실행 보고를 검사해 표준 출력에 냅니다.
   설정 파일 기본 위치는 ~/.config/stock-collect/config.toml이고 [notion] 아래 data_page, test_page를 적습니다.
   비밀값은 명령줄 인자로 받지 않습니다. 맥 키체인에 넣은 값을 secret run으로 이 명령에만 넘깁니다.
 

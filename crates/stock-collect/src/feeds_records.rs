@@ -14,6 +14,7 @@ use crate::account_guard::{AccountNumbers, Mention, Origin};
 use crate::env::CollectEnvVar;
 use crate::feeds_progress::PageMark;
 use crate::feeds_store::Arrival;
+use crate::sync_report::{NoteEntry, SourceEntry};
 use crate::toss_records::{Acceptance, OutFile, accepted, date_text, field_shape, kst_instant};
 use crate::toss_store::Counts;
 
@@ -354,6 +355,43 @@ impl fmt::Display for Line<'_> {
             write!(f, ", {remark}")?;
         }
         Ok(())
+    }
+}
+
+impl Line<'_> {
+    pub(crate) fn entry(&self) -> SourceEntry {
+        let (added, received, skipped) = match self.counts {
+            Some(found) => (
+                Some(found.added),
+                None,
+                found.present.saturating_add(self.row.skipped),
+            ),
+            None => (None, Some(self.row.records.len()), self.row.skipped),
+        };
+        SourceEntry {
+            source: source_name(self.row.source).to_owned(),
+            line: self.to_string(),
+            added,
+            received,
+            skipped,
+            notes: self
+                .row
+                .notes
+                .iter()
+                .map(|(note, count)| NoteEntry {
+                    label: note.label().to_owned(),
+                    count: *count,
+                })
+                .collect(),
+            failures: self.row.failures.iter().map(ToString::to_string).collect(),
+            remarks: self
+                .row
+                .idle
+                .iter()
+                .map(ToString::to_string)
+                .chain(self.row.remarks.iter().map(ToString::to_string))
+                .collect(),
+        }
     }
 }
 

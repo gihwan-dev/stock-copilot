@@ -7,6 +7,7 @@
         "./.claude/agents",
         "./.claude/hooks",
         "./.claude/settings.json",
+        "./.claude/skills",
         "./.codex",
         "./.config",
         "./.github",
@@ -84,7 +85,6 @@
         "./.lefthook*",
         "./lefthook-local.yml",
         "./.claude/settings*.json",
-        "./.claude/skills",
         "./.claude/commands"
       ]
     }

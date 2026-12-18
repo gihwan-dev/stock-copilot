@@ -86,7 +86,6 @@
       ".lefthook*",
       "lefthook-local.yml",
       ".claude/settings*.json",
-      ".claude/skills",
       ".claude/commands"
     ],
     "trackedProtected": ["docs/adr/*"]

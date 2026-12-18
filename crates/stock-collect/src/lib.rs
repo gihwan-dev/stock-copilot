@@ -16,6 +16,7 @@ pub mod notion;
 pub mod records;
 pub mod secret_store;
 mod sync;
+mod sync_report;
 pub mod system_clock;
 pub mod toss;
 pub mod toss_lock;
@@ -73,6 +74,7 @@ pub fn run_with<E: EnvSource, P: CollectPlatform, Out: Write, Err: Write>(
             notion::notion_load_from(&options, (env, platform), out, err)
         }
         Ok(Command::Sync(options)) => sync::sync(&options, (env, platform), out, err),
+        Ok(Command::Report(options)) => sync::report(&options, platform, out, err),
         Ok(Command::Toss(options)) => toss::toss_collect(&options, (env, platform), out, err),
         Ok(Command::Feeds(options)) => feeds::feeds_collect(&options, (env, platform), out, err),
         Err(error) => {
