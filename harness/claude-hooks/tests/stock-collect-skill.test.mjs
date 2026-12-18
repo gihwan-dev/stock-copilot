@@ -9,15 +9,13 @@ const SKILL_FILE = ".claude/skills/stock-collect/SKILL.md";
 const SECRETS =
   "secret run toss-client-id=STOCK_COLLECT_TOSS_CLIENT_ID toss-client-secret=STOCK_COLLECT_TOSS_CLIENT_SECRET dart-api-key=STOCK_COLLECT_DART_API_KEY fred-api-key=STOCK_COLLECT_FRED_API_KEY notion-stock-collect=STOCK_COLLECT_NOTION_TOKEN --";
 
-const BINARY = "./target/release/stock-collect";
+const BINARY = "~/.local/bin/stock-collect";
 
 const DEFAULT_RUN = `${SECRETS} ${BINARY} sync --target test`;
 
 const RUNS = [
   DEFAULT_RUN,
   `${SECRETS} ${BINARY} sync --target test --app-stopped`,
-  `${SECRETS} ${BINARY} sync --target data`,
-  `${SECRETS} ${BINARY} sync --target data --app-stopped`,
 ];
 
 const REPORT = `${BINARY} report`;
@@ -25,6 +23,18 @@ const REPORT = `${BINARY} report`;
 const EXPECTED_ALLOWED = [...RUNS, REPORT].map((command) => `Bash(${command})`);
 
 const EXPECTED_DISALLOWED = ["Edit", "Write", "NotebookEdit"];
+
+const DESCRIPTION =
+  '토스 계좌·공시·뉴스·거시 데이터를 stock-collect 도구로 수집해 노션에 적재하고, 소스별·노션 DB별 건수와 실패 사유를 요약한다. "수집 실행", "데이터 수집해 줘", "노션에 쌓아 줘", "마지막 수집 결과", "어제 수집 어떻게 됐어" 같은 요청에 쓴다. 매매·주문·코드 수정에는 쓰지 않는다.';
+
+const EXPECTED_HEAD = [
+  "name: stock-collect",
+  `description: ${DESCRIPTION}`,
+  "allowed-tools:",
+  ...EXPECTED_ALLOWED.map((rule) => `  - ${rule}`),
+  "disallowed-tools:",
+  ...EXPECTED_DISALLOWED.map((tool) => `  - ${tool}`),
+];
 
 const FORBIDDEN = [
   "*",
@@ -50,6 +60,9 @@ const FORBIDDEN = [
   "--report",
   "--toss-dir",
   "--feeds-dir",
+  "--target data",
+  "./",
+  "target/",
   "&",
   "|",
   ";",
@@ -83,33 +96,17 @@ const listField = (head, name) => {
   return items;
 };
 
-const scalarField = (head, name) => {
-  const line = head.find((entry) => entry.startsWith(`${name}: `));
-  assert.ok(line, `${name} missing`);
-  return line.slice(name.length + 2);
-};
-
 const ruleCommand = (rule) => {
   assert.ok(rule.startsWith("Bash(") && rule.endsWith(")"), rule);
   return rule.slice("Bash(".length, -1);
 };
 
-test("스킬 이름과 설명이 있다", () => {
+test("frontmatter 줄이 기대한 줄 목록과 정확히 같다", () => {
   const { head } = frontmatter(readSkill());
-  assert.equal(scalarField(head, "name"), "stock-collect");
-  assert.ok(scalarField(head, "description").length > 0);
-  const fields = head
-    .filter((line) => /^[a-z-]+:/.test(line))
-    .map((line) => line.split(":")[0]);
-  assert.deepEqual(fields, [
-    "name",
-    "description",
-    "allowed-tools",
-    "disallowed-tools",
-  ]);
+  assert.deepEqual(head, EXPECTED_HEAD);
 });
 
-test("allowed-tools가 정해진 다섯 명령과 정확히 같다", () => {
+test("allowed-tools가 정해진 세 명령과 정확히 같다", () => {
   const { head } = frontmatter(readSkill());
   assert.deepEqual(listField(head, "allowed-tools"), EXPECTED_ALLOWED);
 });
@@ -146,6 +143,10 @@ test("금지 검사가 위반 예제를 잡는다", () => {
     `Bash(${DEFAULT_RUN} && curl x)`,
     `Bash(${BINARY} report --report /tmp/x)`,
     `Bash(${BINARY} sync --target test)`,
+    `Bash(${SECRETS} ${BINARY} sync --target data)`,
+    `Bash(${SECRETS} ./target/release/stock-collect sync --target test)`,
+    "Bash(./target/release/stock-collect report)",
+    "Bash($HOME/.local/bin/stock-collect report)",
   ]) {
     assert.notDeepEqual(violations(rule), [], rule);
   }
@@ -167,11 +168,19 @@ test("본문의 실행 줄은 고정 명령과 같다", () => {
   assert.deepEqual(secretLines, [DEFAULT_RUN]);
 });
 
+test("저장소 상대 경로를 쓰지 않는다", () => {
+  const text = readSkill();
+  assert.ok(!text.includes("./target"));
+  assert.ok(!text.includes("target/release"));
+  assert.ok(!text.includes("$HOME"));
+});
+
 test("금지 문장이 본문에 남아 있다", () => {
   const text = readSkill();
   for (const phrase of [
     "`--app-stopped`는 스스로 붙이지 않는다",
     "빌드하지 않는다",
+    "빌드하거나 설치하지 않는다",
     "`secret get`",
     "매매·주문을 하지 않는다",
     "노션 커넥터(MCP)로 노션에 직접 쓰거나 읽지 않는다",
