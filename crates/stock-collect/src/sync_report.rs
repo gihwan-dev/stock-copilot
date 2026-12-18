@@ -449,7 +449,7 @@ impl<W: Write> Write for Recorded<'_, W> {
 
 fn temp_path(path: &Path) -> Option<PathBuf> {
     let name = path.file_name()?.to_str()?;
-    Some(path.with_file_name(format!(".{name}.writing")))
+    Some(path.with_file_name(format!(".{name}.{}.writing", std::process::id())))
 }
 
 fn write_atomically(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
@@ -475,11 +475,22 @@ fn write_atomically(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     written
 }
 
-pub(crate) fn discard_previous(path: Option<&Path>) {
-    if let Some(found) = path {
-        match fs::remove_file(found) {
-            Ok(()) | Err(_) => {}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Discarded {
+    Cleared,
+    Announced,
+}
+
+pub(crate) fn discard_previous<Err: Write>(path: Option<&Path>, err: &mut Err) -> Discarded {
+    let Some(found) = path else {
+        return Discarded::Cleared;
+    };
+    match fs::remove_file(found) {
+        Err(failure) if failure.kind() != ErrorKind::NotFound => {
+            write_line(err, WRITE_FAILED);
+            Discarded::Announced
         }
+        Ok(()) | Err(_) => Discarded::Cleared,
     }
 }
 
@@ -492,13 +503,19 @@ fn encode_and_write(path: &Path, report: &SyncReport) -> std::io::Result<()> {
     write_atomically(path, &bytes)
 }
 
-pub(crate) fn deliver<Err: Write>(path: Option<&Path>, report: &SyncReport, err: &mut Err) {
+pub(crate) fn deliver<Err: Write>(
+    path: Option<&Path>,
+    report: &SyncReport,
+    discarded: Discarded,
+    err: &mut Err,
+) {
     let written = path.map_or_else(
         || Err(std::io::Error::from(ErrorKind::NotFound)),
         |found| encode_and_write(found, report),
     );
-    if written.is_err() {
-        write_line(err, WRITE_FAILED);
+    match (written, discarded) {
+        (Err(_), Discarded::Cleared) => write_line(err, WRITE_FAILED),
+        (Ok(()) | Err(_), Discarded::Announced) | (Ok(()), Discarded::Cleared) => {}
     }
 }
 
@@ -554,6 +571,7 @@ mod tests {
     use std::io::Write;
     use std::path::Path;
 
+    use super::Discarded;
     use super::{
         FeedsParts, NotionParts, REDACTED_TEXT, Recorded, SourceEntry, StageState, SyncParts,
         SyncReport, deliver, show_report,
@@ -683,10 +701,13 @@ mod tests {
         let report = SyncReport::assemble(parts(Vec::new()), None);
         for path in [None, Some(Path::new("/"))] {
             let mut err = Vec::new();
-            deliver(path, &report, &mut err);
+            deliver(path, &report, Discarded::Cleared, &mut err);
             let text = String::from_utf8(err).expect("utf8");
             assert_eq!(text.lines().count(), 1, "{path:?}");
             assert!(text.starts_with("실행 보고(last_sync.json)를 쓰지 못했습니다."));
+            let mut again = Vec::new();
+            deliver(path, &report, Discarded::Announced, &mut again);
+            assert_eq!(again.len(), 0, "{path:?}");
         }
     }
 
@@ -698,7 +719,7 @@ mod tests {
         let path = dir.join("last_sync.json");
         let report = SyncReport::assemble(parts(Vec::new()), None);
         let mut err = Vec::new();
-        deliver(Some(&path), &report, &mut err);
+        deliver(Some(&path), &report, Discarded::Cleared, &mut err);
         assert_eq!(err.len(), 0);
         let mut shown_err = Vec::new();
         let exit = show_report(Some(&path), &mut Refusing, &mut shown_err);

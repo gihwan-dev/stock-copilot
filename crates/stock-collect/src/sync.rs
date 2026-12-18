@@ -176,7 +176,7 @@ pub(crate) fn sync<E: EnvSource, P: CollectPlatform, Out: Write, Err: Write>(
         }
     }
     let path = report_path(options.report.as_deref(), platform);
-    discard_previous(path.as_deref());
+    let discarded = discard_previous(path.as_deref(), err);
     let started = kst_now(&notion);
     let mut log = Recorded::new(err);
     let mut written = vec![heading(out, "토스 수집 결과")];
@@ -214,7 +214,7 @@ pub(crate) fn sync<E: EnvSource, P: CollectPlatform, Out: Write, Err: Write>(
         },
         toss.checked.as_ref().map(|checked| &checked.guard),
     );
-    deliver(path.as_deref(), &report, err);
+    deliver(path.as_deref(), &report, discarded, err);
     exit
 }
 

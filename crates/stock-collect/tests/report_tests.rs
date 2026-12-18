@@ -1131,7 +1131,7 @@ mod tests {
     }
 
     #[test]
-    fn a_failed_write_never_leaves_the_previous_report_looking_current() {
+    fn a_run_stopped_before_start_keeps_the_previous_report() {
         let setup = Setup::new("stale", News::Clean);
         let chosen = setup.scratch.0.join("chosen.json");
         let chosen_text = chosen.to_str().expect("utf8").to_owned();
@@ -1149,6 +1149,34 @@ mod tests {
             "{\"stale\": true}"
         );
         assert!(!report_path(&setup).exists());
+    }
+
+    #[test]
+    fn a_previous_report_that_cannot_be_removed_or_replaced_is_announced_once() {
+        use std::os::unix::fs::PermissionsExt;
+        let setup = Setup::new("locked", News::Clean);
+        let folder = setup.scratch.0.join("locked-state");
+        std::fs::create_dir_all(&folder).expect("folder");
+        let previous = folder.join("last_sync.json");
+        std::fs::write(&previous, "PREVIOUS-RUN").expect("previous");
+        std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o555))
+            .expect("read only");
+        let previous_text = previous.to_str().expect("utf8").to_owned();
+        let outcome = setup.sync_with(FULL_ENV, &["--app-stopped", "--report", &previous_text]);
+        std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o755))
+            .expect("writable again");
+        assert_eq!(outcome.exit, CollectExit::Success, "{}", outcome.stderr);
+        let lines: Vec<&str> = outcome.stderr.lines().collect();
+        assert_eq!(lines.len(), 1, "{}", outcome.stderr);
+        assert!(
+            lines[0].starts_with(WRITE_FAILED_NOTICE),
+            "{}",
+            outcome.stderr
+        );
+        assert_eq!(
+            std::fs::read_to_string(&previous).expect("left"),
+            "PREVIOUS-RUN"
+        );
     }
 
     #[test]
